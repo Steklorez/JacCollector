@@ -103,6 +103,8 @@ class MainActivity : Activity() {
     ) { var langKey = "" }
 
     private val rows = HashMap<String, Row>()
+    /** List revision the table was built from (see Store.sourcesRevision). */
+    private var seenRevision = -1
 
     private var catalog: Community.Catalog? = null
     private var catalogLoading = false
@@ -110,6 +112,8 @@ class MainActivity : Activity() {
 
     private val ticker = object : Runnable {
         override fun run() {
+            // the list may have been changed from the web page or by the shared-list sync
+            if (page == Page.SOURCES && Store.sourcesRevision != seenRevision) buildSources()
             refreshStatus()
             ui.postDelayed(this, 2000)
         }
@@ -614,6 +618,7 @@ class MainActivity : Activity() {
 
     private fun buildSources() {
         val box = sourcesList ?: return
+        seenRevision = Store.sourcesRevision
         box.removeAllViews()
         rows.clear()
         val list = Store.sources(this)
@@ -746,15 +751,10 @@ class MainActivity : Activity() {
                 st.rateLimitedUntil <= now && st.benchedUntil <= now
             if (good) { working++; found += maxOf(st!!.lastCount, 0) }
             val r = rows[src.name] ?: continue
-            val (msg, color) = when {
-                src.communityOff -> "Не работает у других" to BAD
-                !src.enabled -> "Выключен" to DIM
-                st != null && st.rateLimitedUntil > now ->
-                    "Пауза ${(st.rateLimitedUntil - now) / 60000 + 1} мин · 429" to WARN
-                st == null || st.lastAt == 0L -> "Не проверялся" to MUTED
-                st.benchedUntil > now -> "Отдыхает ${(st.benchedUntil - now) / 60000 + 1} мин" to WARN
-                st.lastError != null -> "Ошибка" to WARN
-                else -> "Работает" to OK
+            val (msg, level) = SourceOps.state(src, now)
+            val color = when (level) {
+                SourceOps.Level.OK -> OK; SourceOps.Level.WARN -> WARN; SourceOps.Level.BAD -> BAD
+                SourceOps.Level.OFF -> DIM; SourceOps.Level.NONE -> MUTED
             }
             r.state.text = msg
             r.state.setTextColor(color)
@@ -867,6 +867,15 @@ class MainActivity : Activity() {
                     if (!checked && Store.shareEnabled(this@MainActivity)) View.VISIBLE else View.GONE
             }
         }
+        // typing with a remote is slow: the same can be done from a phone or a computer
+        if (!narrow) lanIp()?.let { ip ->
+            box.addView(TextView(this).apply {
+                text = "Удобнее с телефона или компьютера в этой же сети: откройте в браузере http://$ip:${Store.PORT}"
+                textSize = 13f
+                setTextColor(Color.rgb(143, 169, 214))
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
         box.addView(url)
         box.addView(own)
         box.addView(key)
@@ -889,26 +898,17 @@ class MainActivity : Activity() {
             .setPositiveButton("Добавить") { _, _ ->
                 val u = url.text.toString().trim()
                 if (u.isNotEmpty()) {
-                    val base = Store.normalizeUrl(u)
-                    val name = base.substringAfter("://")
-                    val cur = Store.sources(this).toMutableList()
-                    val src = Source(name, base, true, if (own.isChecked) key.text.toString().trim() else "")
-                    if (!community && !Community.isPersonal(src)) {
+                    // same rules as the web page (SourceOps)
+                    val err = SourceOps.add(this, u, own.isChecked, key.text.toString())
+                    if (err != null) {
                         AlertDialog.Builder(this)
-                            .setTitle("Это публичный сервер")
-                            .setMessage("${src.name} — публичный адрес. Без общего списка можно " +
-                                "добавлять только личные серверы (домашние или с API-ключом). " +
-                                "Включите общий список в разделе «Загрузить».")
+                            .setTitle("Не добавлен")
+                            .setMessage(err)
                             .setPositiveButton("Понятно", null)
                             .show()
                         return@setPositiveButton
                     }
-                    cur.add(src)
-                    Store.undismiss(this, src.url) // added again by hand: no longer "deleted"
-                    Store.saveSources(this, cur)
                     buildSources()
-                    Aggregator.probeNew(this, listOf(src))
-                    if (!own.isChecked) Community.shareInBackground(this, src)
                 }
             }
             .setNegativeButton("Отмена", null)

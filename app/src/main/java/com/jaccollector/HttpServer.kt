@@ -21,7 +21,15 @@ object RequestLog {
     fun add(s: String) = synchronized(lines) {
         val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         lines.addFirst("$t  $s")
-        while (lines.size > 30) lines.removeLast()
+        while (lines.size > 40) lines.removeLast()
+    }
+
+    /** A search and, on the next line, what each server gave (newest entries are on top). */
+    fun search(s: String, perServer: List<String>) = synchronized(lines) {
+        if (perServer.isNotEmpty()) {
+            lines.addFirst("          " + perServer.joinToString("  ·  "))
+        }
+        add(s)
     }
     fun all(): List<String> = synchronized(lines) { lines.toList() }
 }
@@ -93,9 +101,12 @@ class HttpServer(private val ctx: Context, private val port: Int) {
                 s.soTimeout = 15000
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
                 val requestLine = reader.readLine() ?: return
+                val headers = HashMap<String, String>()
                 while (true) {
                     val h = reader.readLine() ?: break
                     if (h.isEmpty()) break
+                    val i = h.indexOf(':')
+                    if (i > 0 && headers.size < 50) headers[h.substring(0, i).trim().lowercase()] = h.substring(i + 1).trim()
                 }
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
@@ -105,6 +116,27 @@ class HttpServer(private val ctx: Context, private val port: Int) {
                 val query = parseQuery(target.substringAfter('?', ""))
                 val out = s.getOutputStream()
 
+                // the management page (see WebUi): no CORS for it, so other websites cannot use it
+                if (WebUi.isPage(path)) {
+                    if (method == "OPTIONS") {
+                        out.write(response(403, "text/plain", ByteArray(0), cors = false))
+                        return
+                    }
+                    // the page sends small url-encoded forms (ASCII only): read at most 8 KB
+                    val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8192) ?: 0
+                    val buf = CharArray(len)
+                    var got = 0
+                    while (got < len) {
+                        val n = reader.read(buf, got, len - got)
+                        if (n < 0) break
+                        got += n
+                    }
+                    val form = parseQuery(String(buf, 0, got)).toMap()
+                    val a = WebUi.handle(ctx, method, path, headers, form, s.inetAddress)
+                    out.write(response(a.code, a.type, a.body, cors = false))
+                    out.flush()
+                    return
+                }
                 if (method == "OPTIONS") {
                     out.write(response(204, "text/plain", ByteArray(0)))
                     return
@@ -131,14 +163,14 @@ class HttpServer(private val ctx: Context, private val port: Int) {
                     val params = Torznab.toJacredParams(noKey)
                     val t0 = System.currentTimeMillis()
                     val ans = Aggregator.search(ctx, params)
-                    RequestLog.add("torznab ${describe(params)} -> ${ans.items.size} in ${System.currentTimeMillis() - t0} ms")
+                    RequestLog.search("torznab ${describe(params)} -> ${ans.items.size} in ${System.currentTimeMillis() - t0} ms", ans.perServer)
                     Triple(200, "application/rss+xml; charset=utf-8", Torznab.rss(ans.items).toByteArray())
                 }
             }
             lower.matches(Regex(".*/api/v2\\.0/indexers/[^/]+/results/?")) -> {
                 val t0 = System.currentTimeMillis()
                 val ans = Aggregator.search(ctx, noKey)
-                RequestLog.add("search ${describe(noKey)} -> ${ans.items.size} in ${System.currentTimeMillis() - t0} ms")
+                RequestLog.search("search ${describe(noKey)} -> ${ans.items.size} in ${System.currentTimeMillis() - t0} ms", ans.perServer)
                 val json = JSONObject()
                     .put("Results", JSONArray(ans.items))
                     .put("Indexers", JSONArray(ans.report))
@@ -169,9 +201,6 @@ class HttpServer(private val ctx: Context, private val port: Int) {
                     .put("proxy_type", -1)
                 Triple(200, "application/json; charset=utf-8", cfg.toString().toByteArray())
             }
-            lower == "/" || lower.isEmpty() -> {
-                Triple(200, "text/plain; charset=utf-8", "JacCollector is running".toByteArray())
-            }
             else -> {
                 RequestLog.add("unknown $path")
                 Triple(404, "text/plain", "not found".toByteArray())
@@ -182,14 +211,15 @@ class HttpServer(private val ctx: Context, private val port: Int) {
     private fun describe(p: List<Pair<String, String>>) =
         p.joinToString(" ") { "${it.first}=${it.second}" }.take(80)
 
-    private fun response(code: Int, type: String, body: ByteArray): ByteArray {
-        val reason = when (code) { 200 -> "OK"; 204 -> "No Content"; 404 -> "Not Found"; else -> "Error" }
+    private fun response(code: Int, type: String, body: ByteArray, cors: Boolean = true): ByteArray {
+        val reason = when (code) { 200 -> "OK"; 204 -> "No Content"; 403 -> "Forbidden"; 404 -> "Not Found"; else -> "Error" }
         val head = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: $type\r\n" +
             "Content-Length: ${body.size}\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
-            "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
-            "Access-Control-Allow-Headers: *\r\n" +
+            (if (cors) "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
+                "Access-Control-Allow-Headers: *\r\n"
+            else "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n") +
             "Connection: close\r\n\r\n"
         return head.toByteArray() + body
     }

@@ -1,0 +1,68 @@
+package com.jaccollector
+
+import android.content.Context
+
+/**
+ * Changes to the server list that both the TV screen and the web page make, so they follow the
+ * same rules (shared-list consent, "deleted" memory, check right after adding).
+ */
+object SourceOps {
+    enum class Level { OK, WARN, BAD, OFF, NONE }
+
+    /** Adds a server typed by the user. Returns an error to show, or null when added. */
+    fun add(ctx: Context, input: String, own: Boolean, key: String): String? {
+        val u = input.trim()
+        if (u.isEmpty()) return "Введите адрес"
+        // a home address typed without "http://" is almost always plain http (Jackett at home)
+        val homeHost = u.substringBefore('/').substringBefore(':').lowercase()
+        val home = !u.contains("://") && (homeHost == "localhost" || homeHost.endsWith(".local") ||
+            Regex("(10|127)\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+").matches(homeHost))
+        val base = Store.normalizeUrl(if (home) "http://$u" else u)
+        val name = base.substringAfter("://")
+        val cur = Store.sources(ctx).toMutableList()
+        // the same server under http and https is still the same server
+        if (cur.any { Store.normalizeUrl(it.url).substringAfter("://").equals(name, true) }) return "$name уже есть в списке"
+        val src = Source(name, base, true, if (own) key.trim() else "")
+        if (!Store.shareEnabled(ctx) && !Community.isPersonal(src)) {
+            return "$name — публичный адрес. Без общего списка можно добавлять только личные серверы " +
+                "(домашние или с API-ключом). Общий список включается на приставке в разделе «Загрузить»."
+        }
+        cur.add(src)
+        Store.undismiss(ctx, src.url) // added again by hand: no longer "deleted"
+        Store.saveSources(ctx, cur)
+        Aggregator.probeNew(ctx, listOf(src))
+        if (!own) Community.shareInBackground(ctx, src)
+        return null
+    }
+
+    /** Switches a server on or off; a manual choice overrides the community mark. */
+    fun toggle(ctx: Context, url: String) {
+        val cur = Store.sources(ctx).map {
+            if (Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true))
+                it.copy(enabled = !it.enabled, communityOff = false) else it
+        }
+        Store.saveSources(ctx, cur)
+    }
+
+    /** Removes a server; the shared list will not bring it back. */
+    fun remove(ctx: Context, url: String) {
+        val cur = Store.sources(ctx).filterNot { Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true) }
+        Store.dismiss(ctx, url)
+        Store.saveSources(ctx, cur)
+    }
+
+    /** What the state column shows for a server. */
+    fun state(src: Source, now: Long = System.currentTimeMillis()): Pair<String, Level> {
+        val st = Aggregator.states[src.name]
+        return when {
+            src.communityOff -> "Не работает у других" to Level.BAD
+            !src.enabled -> "Выключен" to Level.OFF
+            st != null && st.rateLimitedUntil > now ->
+                "Пауза ${(st.rateLimitedUntil - now) / 60000 + 1} мин · ${if (st.lastError?.contains("403") == true) "403" else "429"}" to Level.WARN
+            st == null || st.lastAt == 0L -> "Не проверялся" to Level.NONE
+            st.benchedUntil > now -> "Отдыхает ${(st.benchedUntil - now) / 60000 + 1} мин" to Level.WARN
+            st.lastError != null -> "Ошибка" to Level.WARN
+            else -> "Работает" to Level.OK
+        }
+    }
+}

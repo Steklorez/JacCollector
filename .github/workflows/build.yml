@@ -1,0 +1,47 @@
+# Builds the signed release APK on GitHub, started by hand (Actions -> build -> Run workflow).
+# Everything that is not in the repository comes from repository secrets and is written to the
+# places the local build reads: the signing key (KEYSTORE_B64, KEYSTORE_PROPERTIES), the addresses
+# of the shared list (LIST_PROPERTIES) and the private source file (WIRE_KT_B64, see
+# app/build.gradle.kts). Secrets never show up in the run log.
+# The APK is attached to the run as an artifact; publishing a release stays a manual step.
+name: build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Private files
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+          LIST_PROPERTIES: ${{ secrets.LIST_PROPERTIES }}
+        run: |
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/jaccollector-release.jks
+          printf '%s\n' "$KEYSTORE_PROPERTIES" > keystore.properties
+          printf '%s\n' "$LIST_PROPERTIES" > list.properties
+      - name: Build
+        env:
+          JC_WIRE_B64: ${{ secrets.WIRE_KT_B64 }}
+        run: gradle assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JacCollector-release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 7

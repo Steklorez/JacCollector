@@ -15,6 +15,17 @@ plugins {
 
 android {
     namespace = "com.jaccollector"
+    // A build on GitHub gets the private file from a secret (WIRE_KT_B64 = base64 of Wire.kt),
+    // passed to the build as the environment variable JC_WIRE_B64.
+    System.getenv("JC_WIRE_B64")?.takeIf { it.isNotBlank() }?.let {
+        val f = file("src/hidden/java/com/jaccollector/Wire.kt")
+        if (!f.exists()) {
+            f.parentFile.mkdirs()
+            f.writeBytes(Base64.getMimeDecoder().decode(it))
+        }
+    }
+    // app/src/hidden (not in git) replaces app/src/open when it exists: see Wire.kt
+    sourceSets["main"].java.srcDir(if (file("src/hidden/java").exists()) "src/hidden/java" else "src/open/java")
     compileSdk = 35
 
     defaultConfig {
@@ -22,8 +33,8 @@ android {
         minSdk = 21
         targetSdk = 35
         // overridable only for update tests: -PvCode=... -PvName=...
-        versionCode = (project.findProperty("vCode") as String?)?.toInt() ?: 10
-        versionName = (project.findProperty("vName") as String?) ?: "1.1.7"
+        versionCode = (project.findProperty("vCode") as String?)?.toInt() ?: 12
+        versionName = (project.findProperty("vName") as String?) ?: "1.1.9"
         // Where the public list and the rating live. The real addresses are in list.properties
         // (not in git) and go into the APK scrambled, so they are not lying in plain sight.
         // Without that file (forks) the frozen copies in this repository are used.

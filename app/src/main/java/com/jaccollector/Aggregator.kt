@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.zip.GZIPInputStream
 
 /** Health of one source, shown in the UI. */
 class SourceState {
@@ -53,8 +54,14 @@ class SourceState {
 object Aggregator {
     private const val FAILS_TO_BENCH = 3
     private const val BENCH_MS = 15 * 60 * 1000L
-    private const val CACHE_TTL_MS = 30 * 60 * 1000L
+    private const val CACHE_TTL_MS = 3 * 60 * 60 * 1000L
     private const val REPEAT_MS = 60 * 1000L
+    /** Pause between two requests in a row to the same server. */
+    const val QUERY_DELAY_MS = 1000L
+    /** Pause after "403 Forbidden". */
+    private const val REFUSED_MS = 60 * 60 * 1000L
+    /** Automatic checks (app start, new servers) leave a server alone if it was checked this recently. */
+    private const val AUTO_PROBE_MS = 3 * 60 * 60 * 1000L
     // Pause after 429s in a row. The first one is short: usually the server only disliked a burst,
     // and careful mode (below) already spaces the next requests out.
     private val RATE_LIMIT_STEPS_MS = longArrayOf(
@@ -80,7 +87,8 @@ object Aggregator {
 
     fun state(name: String): SourceState = states.getOrPut(name) { SourceState() }
 
-    class Answer(val items: List<JSONObject>, val report: List<JSONObject>)
+    /** [perServer]: what each server gave for the request log, e.g. "jac.black 1327", "jac.red ✗ ошибка". */
+    class Answer(val items: List<JSONObject>, val report: List<JSONObject>, val perServer: List<String> = emptyList())
 
     /** [params] are the client's query params without the api key, in a stable order. */
     fun search(ctx: Context, params: List<Pair<String, String>>): Answer {
@@ -92,10 +100,10 @@ object Aggregator {
             .joinToString("&") { it.first + "=" + it.second }
 
         val app = ctx.applicationContext
-        // Anti-spam toward the public servers: a query repeated within a minute (players often
-        // repeat, or a user mashes search) is answered from memory instead of asking every server again.
+        // Easy on the servers: an answer with releases is kept for 3 hours and the server is not
+        // asked again for the same search. An empty answer is kept for a minute (players often repeat).
         val futures = active.map { src ->
-            val recent = fromCache(src, queryKey, REPEAT_MS)
+            val recent = fresh(src, queryKey)
             val f: Future<List<JSONObject>> = if (recent != null)
                 java.util.concurrent.FutureTask { recent }.also { it.run() } // ready at once (API 21-safe)
             else pool.submit<List<JSONObject>> { fetch(app, src, params, queryKey) }
@@ -105,6 +113,9 @@ object Aggregator {
 
         val merged = LinkedHashMap<String, JSONObject>()
         val report = ArrayList<JSONObject>()
+        val perServer = ArrayList<String>()
+        // servers resting after failures are not asked: say so, so the log explains a missing one
+        all.filter { it !in active }.forEach { perServer.add("${it.name} — отдыхает") }
         for ((src, f) in futures) {
             val left = deadline - System.currentTimeMillis()
             var items: List<JSONObject>? = null
@@ -119,6 +130,12 @@ object Aggregator {
                 status = "error"
             }
             items?.forEach { mergeInto(merged, it) }
+            perServer.add(src.name + " " + when (status) {
+                "ok" -> "${items?.size ?: 0}"
+                "late, cached" -> "${items?.size ?: 0} (не успел, из прошлого ответа)"
+                "late" -> "не успел"
+                else -> if (items != null) "${items.size} (ошибка, из прошлого ответа)" else "✗ ошибка"
+            })
             report.add(JSONObject()
                 .put("ID", src.name).put("Name", src.name)
                 .put("Status", if (status == "ok") 2 else 1)
@@ -127,7 +144,7 @@ object Aggregator {
         }
         val sorted = merged.values.sortedByDescending { it.optInt("Seeders", 0) }
         healthSummary(app, all)
-        return Answer(sorted, report)
+        return Answer(sorted, report, perServer)
     }
 
     /**
@@ -151,6 +168,30 @@ object Aggregator {
         val c = cache[src.name + "|" + queryKey] ?: return null
         return if (System.currentTimeMillis() - c.at < maxAgeMs) c.items else null
     }
+
+    /** An answer that makes a new request unnecessary: with releases for 3 hours, empty for a minute. */
+    private fun fresh(src: Source, queryKey: String): List<JSONObject>? {
+        val c = cache[src.name + "|" + queryKey] ?: return null
+        val age = System.currentTimeMillis() - c.at
+        return if (age < (if (c.items.isEmpty()) REPEAT_MS else CACHE_TTL_MS)) c.items else null
+    }
+
+    /** The server answered with an HTTP error. */
+    class HttpStatus(val code: Int) : RuntimeException("HTTP $code")
+
+    /**
+     * One search on one server; returns the body of the answer. A server may need to be asked
+     * in its own way ([Wire]); all the others get the plain Jackett request. [beforeNext] is
+     * called before every request after the first one and may refuse it.
+     */
+    fun searchBody(base: String, apiKey: String, params: List<Pair<String, String>>,
+                   connectMs: Int, beforeNext: () -> Boolean = { true }): String =
+        Wire.search(base, apiKey, params, connectMs, beforeNext) ?: run {
+            val p = ArrayList(params)
+            if (apiKey.isNotBlank()) p.add("apikey" to apiKey)
+            val qs = p.joinToString("&") { enc(it.first) + "=" + enc(it.second) }
+            httpGet("$base/api/v2.0/indexers/all/results?$qs", connectMs, 30000)
+        }
 
     /** The server said "too many requests"; [retryAfterSec] from its Retry-After header, 0 if none. */
     class RateLimited(val retryAfterSec: Long) : Exception("HTTP 429")
@@ -204,12 +245,13 @@ object Aggregator {
         val t0 = System.currentTimeMillis()
         val wasDown = st.failures >= FAILS_TO_BENCH
         try {
-            val p = ArrayList(params)
-            if (src.apiKey.isNotBlank()) p.add("apikey" to src.apiKey)
-            val qs = p.joinToString("&") { enc(it.first) + "=" + enc(it.second) }
-            val url = Store.normalizeUrl(src.url) + "/api/v2.0/indexers/all/results?" + qs
-            val body = httpGet(url, 4000, 25000)
-            val results = JSONObject(body).optJSONArray("Results") ?: JSONArray()
+            val body = searchBody(Store.normalizeUrl(src.url), src.apiKey, params, 15000) {
+                // the second request waits out the careful-mode gap and counts in the budget too
+                val w = takeSlot(st)
+                if (w > 0) Thread.sleep(w)
+                w >= 0 && st.rateLimitedUntil <= System.currentTimeMillis() && takeToken(st)
+            }
+            val results = (if (body.isEmpty()) null else JSONObject(body).optJSONArray("Results")) ?: JSONArray()
             val out = ArrayList<JSONObject>(results.length())
             for (i in 0 until results.length()) {
                 val it = results.optJSONObject(i) ?: continue
@@ -248,6 +290,17 @@ object Aggregator {
             Store.setRateLimit(ctx, src.name, st.rateLimitedUntil, st.rateLimits)
             throw e
         } catch (e: Exception) {
+            if (e is HttpStatus && e.code == 403) {
+                // "403 Forbidden" is a refusal, not a breakdown: the server works, just not for this
+                // box, and knocking again only makes it worse. Leave it alone for an hour (kept
+                // across restarts, also for manual checks) and never report it as dead.
+                st.rateLimitedUntil = System.currentTimeMillis() + REFUSED_MS
+                st.benchedUntil = st.rateLimitedUntil
+                st.lastError = "сервер отказал (HTTP 403), пауза 1 час"
+                st.lastCount = -1
+                Store.setRateLimit(ctx, src.name, st.rateLimitedUntil, st.rateLimits)
+                throw e
+            }
             st.failures++
             st.lastFailAt = System.currentTimeMillis()
             st.lastError = (e.javaClass.simpleName + ": " + (e.message ?: "")).take(140)
@@ -274,7 +327,8 @@ object Aggregator {
         list.forEach { src ->
             val st = state(src.name)
             // a rate-limited server is alive, it just asked us to wait: no report either way
-            if (st.lastError?.contains("429") != true) Community.reportHealth(app, src, st.lastError == null)
+            // (the same for a server that refused us with 403: it works, just not for this box)
+            if (st.lastError?.contains("429") != true && st.lastError?.contains("403") != true) Community.reportHealth(app, src, st.lastError == null)
         }
     }
 
@@ -284,6 +338,8 @@ object Aggregator {
         val app = ctx.applicationContext
         val now = System.currentTimeMillis()
         list.forEach { src ->
+            // automatic: not more often than every 3 hours per server, also across restarts
+            if (now - Store.probedAt(app, src.name) < AUTO_PROBE_MS) return@forEach
             val st = state(src.name)
             if (st.rateLimitedUntil <= now) st.benchedUntil = 0
             pool.submit { probeOne(app, src) }
@@ -296,7 +352,10 @@ object Aggregator {
      */
     private fun probeOne(ctx: Context, src: Source) {
         if (state(src.name).rateLimitedUntil > System.currentTimeMillis()) return
-        try { fetch(ctx, src, listOf("Query" to "matrix"), "probe-en") } catch (_: Exception) {}
+        Store.setProbedAt(ctx, src.name, System.currentTimeMillis())
+        // a refusal or a failure on the first search: do not send the second one
+        try { fetch(ctx, src, listOf("Query" to "matrix"), "probe-en") } catch (_: Exception) { return }
+        try { Thread.sleep(QUERY_DELAY_MS) } catch (_: InterruptedException) { return }
         try { fetch(ctx, src, listOf("Query" to "Матрица"), "probe-ru") } catch (_: Exception) {}
     }
 
@@ -321,29 +380,48 @@ object Aggregator {
         return out
     }
 
-    fun httpGet(url: String, connectMs: Int, readMs: Int): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = connectMs
-            c.readTimeout = readMs
-            c.instanceFollowRedirects = true
-            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) JacCollector/1.0")
-            c.setRequestProperty("Accept", "application/json")
-            val code = c.responseCode
-            if (code == 429) {
-                val ra = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0L
-                throw RateLimited(ra.coerceIn(0, 24 * 60 * 60))
+    private val PLAIN_HEADERS = listOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; Android) JacCollector/1.0",
+        "Accept" to "application/json")
+
+    /**
+     * A GET with exactly the given [headers], in the given order (Android adds Host and, when
+     * they are not given, Connection and Accept-Encoding). Redirects are followed with the same headers.
+     */
+    fun httpGet(url: String, connectMs: Int, readMs: Int,
+                headers: List<Pair<String, String>> = PLAIN_HEADERS): String {
+        var u = URL(url)
+        repeat(5) {
+            val c = u.openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout = connectMs
+                c.readTimeout = readMs
+                c.instanceFollowRedirects = false
+                for ((k, v) in headers) c.setRequestProperty(k, v)
+                val code = c.responseCode
+                if (code == 429) {
+                    val ra = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0L
+                    throw RateLimited(ra.coerceIn(0, 24 * 60 * 60))
+                }
+                val loc = if (code in 300..308 && code != 304) c.getHeaderField("Location") else null
+                if (loc != null) {
+                    u = URL(u, loc)
+                    return@repeat
+                }
+                if (code != 200) throw HttpStatus(code)
+                // when the caller asks for gzip itself, Android does not unpack it for us
+                val raw = if ("gzip".equals(c.contentEncoding, true)) GZIPInputStream(c.inputStream) else c.inputStream
+                val text = raw.use { it.readBytes().toString(Charsets.UTF_8) }
+                if (text.isNotBlank() && !text.trimStart().startsWith("{")) throw RuntimeException("not JSON")
+                return text
+            } finally {
+                c.disconnect()
             }
-            if (code != 200) throw RuntimeException("HTTP $code")
-            val text = c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-            if (!text.trimStart().startsWith("{")) throw RuntimeException("not JSON")
-            return text
-        } finally {
-            c.disconnect()
         }
+        throw RuntimeException("too many redirects")
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     // ---------- merging ----------
 

@@ -113,7 +113,7 @@ object Community {
                 // a Jackett/JacRed JSON that has a "Results" list. Dead hosts, ordinary websites and
                 // typos are dropped here and never leave the box.
                 try {
-                    val body = Aggregator.httpGet("$base/api/v2.0/indexers/all/results?Query=matrix", 5000, 15000)
+                    val body = Aggregator.searchBody(base, "", listOf("Query" to "matrix"), 5000)
                     val arr = JSONObject(body).get("Results") as JSONArray
                     results = arr.length()
                     adult = hasAdult(arr)
@@ -123,8 +123,8 @@ object Community {
                 }
                 // How "Russian" the server is: releases with Cyrillic titles for a Russian query.
                 try {
-                    val q = java.net.URLEncoder.encode("Матрица", "UTF-8")
-                    val arr = JSONObject(Aggregator.httpGet("$base/api/v2.0/indexers/all/results?Query=$q", 5000, 15000))
+                    Thread.sleep(1000)
+                    val arr = JSONObject(Aggregator.searchBody(base, "", listOf("Query" to "Матрица"), 5000).ifEmpty { "{}" })
                         .optJSONArray("Results") ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         if (CYRILLIC.containsMatchIn(arr.optJSONObject(i)?.optString("Title") ?: "")) ru++

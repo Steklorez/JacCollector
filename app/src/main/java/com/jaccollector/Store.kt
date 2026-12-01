@@ -91,10 +91,15 @@ object Store {
         }
     }
 
+    /** Grows on every change of the list, so the screen notices changes made from the web page. */
+    @Volatile var sourcesRevision = 0
+        private set
+
     fun saveSources(c: Context, list: List<Source>) {
         val a = JSONArray()
         list.forEach { a.put(it.toJson()) }
         prefs(c).edit().putString("sources", a.toString()).apply()
+        sourcesRevision++
     }
 
     /**
@@ -154,6 +159,10 @@ object Store {
         prefs(c).edit().putString("rl_$name", "$until:$count").apply()
 
     /** Learned gap between requests to a server that dislikes bursts, ms (0 = no limit). */
+    /** When the server was last test-searched (automatic checks are spaced out by this). */
+    fun probedAt(c: Context, name: String): Long = prefs(c).getLong("probed_$name", 0)
+    fun setProbedAt(c: Context, name: String, v: Long) = prefs(c).edit().putLong("probed_$name", v).apply()
+
     fun gap(c: Context, name: String): Long = prefs(c).getLong("gap_$name", 0)
     fun setGap(c: Context, name: String, v: Long) = prefs(c).edit().putLong("gap_$name", v).apply()
 
