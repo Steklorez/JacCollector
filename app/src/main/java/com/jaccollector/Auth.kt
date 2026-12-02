@@ -16,11 +16,11 @@ import java.net.URLEncoder
  * Reinstalling or clearing app data gives a new uid.
  */
 object Auth {
-    // Firebase web API key. It is public by design: it only names the project, access is
-    // decided by the database rules.
-    private const val API_KEY = "AIzaSyCuIFvOGD1v2oAzWcfD4eCJwGoBL0C8dng"
-    private const val SIGN_UP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$API_KEY"
-    private const val REFRESH_URL = "https://securetoken.googleapis.com/v1/token?key=$API_KEY"
+    // Firebase web API key. It only names the project (access is decided by the database rules)
+    // and is restricted to sign-in and Firestore; it comes from list.properties at build time.
+    private val API_KEY: String = Hidden.open(BuildConfig.FIREBASE_KEY)
+    private val SIGN_UP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$API_KEY"
+    private val REFRESH_URL = "https://securetoken.googleapis.com/v1/token?key=$API_KEY"
     private const val PREFS = "auth"
 
     /** uid + ID token for one request. */
@@ -34,6 +34,7 @@ object Auth {
      */
     @Synchronized
     fun session(ctx: Context): Session? {
+        if (API_KEY.isEmpty()) return null // a build without the key (forks): no reports
         val p = prefs(ctx)
         val uid = p.getString("uid", null)
         val token = p.getString("token", null)

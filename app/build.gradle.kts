@@ -47,6 +47,10 @@ android {
             ?: "https://raw.githubusercontent.com/Steklorez/JacCollector/stats/ratings.json"
         buildConfigField("String", "LIST_URL", "\"${scramble(listUrl)}\"")
         buildConfigField("String", "RATINGS_URL", "\"${scramble(ratingsUrl)}\"")
+        // Firebase web API key, also from list.properties. Without it (forks) the shared list
+        // still downloads, only the anonymous reports to Firebase are off.
+        val firebaseKey = (project.findProperty("firebaseApiKey") as String?) ?: lp.getProperty("firebaseApiKey") ?: ""
+        buildConfigField("String", "FIREBASE_KEY", "\"${scramble(firebaseKey)}\"")
         val updateBase = (project.findProperty("updateBase") as String?)
             ?: "https://github.com/Steklorez/JacCollector"
         buildConfigField("String", "UPDATE_BASE", "\"$updateBase\"")
