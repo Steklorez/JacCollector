@@ -6,7 +6,6 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -78,12 +77,11 @@ object Aggregator {
     val states = ConcurrentHashMap<String, SourceState>()
     private val pool = Executors.newCachedThreadPool()
 
-    private class Cached(val at: Long, val items: List<JSONObject>)
+    /** Packed answers, at most 8 MB in all (the box has 2–3 GB of RAM shared with the player). */
+    private val cache = ResultCache(8L * 1024 * 1024, CACHE_TTL_MS)
 
-    private val cache: MutableMap<String, Cached> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Cached>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cached>?) = size > 300
-        })
+    /** The system is short of memory: the cache is the only thing here worth giving back. */
+    fun dropCache() = cache.clear()
 
     fun state(name: String): SourceState = states.getOrPut(name) { SourceState() }
 
@@ -164,17 +162,12 @@ object Aggregator {
         }
     }
 
-    private fun fromCache(src: Source, queryKey: String, maxAgeMs: Long = CACHE_TTL_MS): List<JSONObject>? {
-        val c = cache[src.name + "|" + queryKey] ?: return null
-        return if (System.currentTimeMillis() - c.at < maxAgeMs) c.items else null
-    }
+    private fun fromCache(src: Source, queryKey: String): List<JSONObject>? =
+        cache.get(src.name + "|" + queryKey, CACHE_TTL_MS)
 
     /** An answer that makes a new request unnecessary: with releases for 3 hours, empty for a minute. */
-    private fun fresh(src: Source, queryKey: String): List<JSONObject>? {
-        val c = cache[src.name + "|" + queryKey] ?: return null
-        val age = System.currentTimeMillis() - c.at
-        return if (age < (if (c.items.isEmpty()) REPEAT_MS else CACHE_TTL_MS)) c.items else null
-    }
+    private fun fresh(src: Source, queryKey: String): List<JSONObject>? =
+        cache.get(src.name + "|" + queryKey, CACHE_TTL_MS, REPEAT_MS)
 
     /** The server answered with an HTTP error. */
     class HttpStatus(val code: Int) : RuntimeException("HTTP $code")
@@ -286,7 +279,7 @@ object Aggregator {
                 out.add(it)
             }
             if (isDecoy(params, out)) throw Decoy()
-            cache[src.name + "|" + queryKey] = Cached(System.currentTimeMillis(), out)
+            cache.put(src.name + "|" + queryKey, out)
             st.langs.addAll(detectLangs(out))
             st.failures = 0
             st.lastOkAt = System.currentTimeMillis()

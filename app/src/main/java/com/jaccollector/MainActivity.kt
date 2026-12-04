@@ -1400,8 +1400,12 @@ class MainActivity : Activity() {
 
     // ---------- donations ----------
 
-    /** TV boxes usually have no browser, so each link also comes as a QR code for a phone. */
-    private fun donateDialog() {
+    /**
+     * TV boxes usually have no browser, so each link also comes as a QR code for a phone.
+     * With [then] (before an update) the bottom button reads "Обновить", and closing the
+     * window in any way (the button or Back) runs [then].
+     */
+    private fun donateDialog(then: (() -> Unit)? = null) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -1433,11 +1437,18 @@ class MainActivity : Activity() {
             })
             addView(box)
         }
-        AlertDialog.Builder(this)
+        val b = AlertDialog.Builder(this)
             .setTitle("Поддержать автора")
             .setView(wrap)
-            .setNegativeButton("Закрыть", null)
-            .show()
+        if (then == null) {
+            b.setNegativeButton("Закрыть", null)
+        } else {
+            var done = false
+            val go = { if (!done) { done = true; then() } }
+            b.setPositiveButton("Обновить") { _, _ -> go() }
+            b.setOnCancelListener { go() } // Back closes the window too, and the update goes on
+        }
+        b.show()
     }
 
     private fun openLink(url: String) {
@@ -1487,7 +1498,10 @@ class MainActivity : Activity() {
         updateCard.visibility = View.VISIBLE
     }
 
-    private fun onUpdatePressed() {
+    /** "Update": first the donation window, the installer starts once it is closed. */
+    private fun onUpdatePressed() = donateDialog { installUpdate() }
+
+    private fun installUpdate() {
         val hint = try { Updater.install(this) } catch (e: Exception) { "Не удалось начать установку: ${e.message}" }
         if (hint != null) Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
     }

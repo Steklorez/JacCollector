@@ -59,6 +59,22 @@ class CollectorService : Service() {
         }, "public-list").also { it.isDaemon = true; it.start() }
     }
 
+    /**
+     * The system runs short of memory: give back the search cache before it starts killing apps
+     * (the launcher was killed once while this process held 170 MB). UI_HIDDEN alone is normal
+     * (the window went away) and keeps the cache.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= TRIM_MEMORY_BACKGROUND) Aggregator.dropCache()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Aggregator.dropCache()
+    }
+
     override fun onDestroy() {
         syncThread?.interrupt()
         syncThread = null
