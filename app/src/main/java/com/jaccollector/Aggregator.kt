@@ -392,10 +392,11 @@ object Aggregator {
     private fun probeOne(ctx: Context, src: Source) {
         if (state(src.name).rateLimitedUntil > System.currentTimeMillis()) return
         Store.setProbedAt(ctx, src.name, System.currentTimeMillis())
+        val (en, ru) = Probes.random()
         // a refusal or a failure on the first search: do not send the second one
-        try { fetch(ctx, src, listOf("Query" to "matrix"), "probe-en") } catch (_: Exception) { return }
+        try { fetch(ctx, src, listOf("Query" to en), "probe-en-$en") } catch (_: Exception) { return }
         try { Thread.sleep(QUERY_DELAY_MS) } catch (_: InterruptedException) { return }
-        try { fetch(ctx, src, listOf("Query" to "Матрица"), "probe-ru") } catch (_: Exception) {}
+        try { fetch(ctx, src, listOf("Query" to ru), "probe-ru-$ru") } catch (_: Exception) {}
     }
 
     private val UK_TRACKERS = Regex("toloka|mazepa|hurtom|uakino|uaserial", RegexOption.IGNORE_CASE)
