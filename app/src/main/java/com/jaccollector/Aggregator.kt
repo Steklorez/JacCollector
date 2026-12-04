@@ -193,6 +193,33 @@ object Aggregator {
             httpGet("$base/api/v2.0/indexers/all/results?$qs", connectMs, 30000)
         }
 
+    /** The answer has nothing to do with the query (a canned list for bots). */
+    class Decoy : Exception("decoy answer")
+
+    private val WORD = Regex("[\\p{L}\\p{N}]+")
+
+    private fun norm(s: String) = s.lowercase().replace('ё', 'е')
+
+    /**
+     * True when a sizeable answer has not a single release whose name contains any word of the
+     * query. A real search always matches something; a canned list never does.
+     */
+    fun isDecoy(params: List<Pair<String, String>>, items: List<JSONObject>): Boolean {
+        if (items.size < 5) return false
+        val words = params.filter { (k, _) ->
+            k.equals("query", true) || k.equals("title", true) || k.equals("title_original", true)
+        }.flatMap { (_, v) -> WORD.findAll(norm(v)).map { it.value }.toList() }
+            .filter { it.length >= 3 && !it.all(Char::isDigit) }
+            .toSet()
+        if (words.isEmpty()) return false
+        return items.none { it ->
+            val info = it.optJSONObject("info")
+            val hay = norm(it.optString("Title") + " " + it.optString("Details") + " " +
+                (info?.optString("name") ?: "") + " " + (info?.optString("originalname") ?: ""))
+            words.any { w -> hay.contains(w) }
+        }
+    }
+
     /** The server said "too many requests"; [retryAfterSec] from its Retry-After header, 0 if none. */
     class RateLimited(val retryAfterSec: Long) : Exception("HTTP 429")
 
@@ -258,6 +285,7 @@ object Aggregator {
                 normalizeItem(it, src.name)
                 out.add(it)
             }
+            if (isDecoy(params, out)) throw Decoy()
             cache[src.name + "|" + queryKey] = Cached(System.currentTimeMillis(), out)
             st.langs.addAll(detectLangs(out))
             st.failures = 0
@@ -290,6 +318,17 @@ object Aggregator {
             Store.setRateLimit(ctx, src.name, st.rateLimitedUntil, st.rateLimits)
             throw e
         } catch (e: Exception) {
+            if (e is Decoy) {
+                // Some servers hand every non-browser client the same canned list, whatever the
+                // query (jac.black: "Горбатая гора" for anything). Treated like a 403 refusal:
+                // the server is alive, just not for us; drop the answer, pause, no dead report.
+                st.rateLimitedUntil = System.currentTimeMillis() + REFUSED_MS
+                st.benchedUntil = st.rateLimitedUntil
+                st.lastError = "отдаёт подставную выдачу, не по запросу (как 403), пауза 1 час"
+                st.lastCount = -1
+                Store.setRateLimit(ctx, src.name, st.rateLimitedUntil, st.rateLimits)
+                throw e
+            }
             if (e is HttpStatus && e.code == 403) {
                 // "403 Forbidden" is a refusal, not a breakdown: the server works, just not for this
                 // box, and knocking again only makes it worse. Leave it alone for an hour (kept

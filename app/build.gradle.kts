@@ -33,8 +33,8 @@ android {
         minSdk = 21
         targetSdk = 35
         // overridable only for update tests: -PvCode=... -PvName=...
-        versionCode = (project.findProperty("vCode") as String?)?.toInt() ?: 13
-        versionName = (project.findProperty("vName") as String?) ?: "1.1.10"
+        versionCode = (project.findProperty("vCode") as String?)?.toInt() ?: 14
+        versionName = (project.findProperty("vName") as String?) ?: "1.1.11"
         // Where the public list and the rating live. The real addresses are in list.properties
         // (not in git) and go into the APK scrambled, so they are not lying in plain sight.
         // Without that file (forks) the frozen copies in this repository are used.
