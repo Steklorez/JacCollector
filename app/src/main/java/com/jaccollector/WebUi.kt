@@ -39,7 +39,8 @@ object WebUi {
                 Answer(200, "text/html; charset=utf-8", PAGE.toByteArray())
             method == "GET" && path == "/jc/state" -> json(state(ctx))
             method == "POST" && path == "/jc/add" -> {
-                val err = SourceOps.add(ctx, form["url"].orEmpty(), form["own"] == "1", form["key"].orEmpty())
+                val err = SourceOps.add(ctx, form["url"].orEmpty(), form["own"] == "1", form["key"].orEmpty(),
+                    shareKey = form["sharekey"] == "1")
                 if (err == null) RequestLog.add("web: added ${Store.normalizeUrl(form["url"].orEmpty()).substringAfter("://")}")
                 json(JSONObject().put("ok", err == null).put("error", err ?: ""))
             }
@@ -164,9 +165,17 @@ function sync(){var o=document.getElementById('own').checked;
  document.getElementById('url').placeholder=o?'адрес, например http://192.168.1.10:9117':'адрес, например jacred.su';
  document.getElementById('note').textContent=!S.share?'Общий список выключен: можно добавить только личный сервер — домашний адрес или сервер с API-ключом.':(o?'':'Публичные адреса попадают в общий список.')}
 document.getElementById('own').onchange=sync;
-document.getElementById('add').onclick=function(){var m=document.getElementById('msg');m.style.color='#8a93a0';m.textContent='Добавляю…';
- post('/jc/add',{url:document.getElementById('url').value,own:document.getElementById('own').checked?'1':'0',key:document.getElementById('key').value}).then(function(r){
-  if(r.ok){m.style.color='#3ccf8e';m.textContent='Добавлен, проверяю связь…';document.getElementById('url').value='';document.getElementById('key').value='';load();setTimeout(load,4000)}
+document.getElementById('add').onclick=function(){var m=document.getElementById('msg');
+ var u=document.getElementById('url').value.trim(),k=document.getElementById('key').value.trim(),o=document.getElementById('own').checked;
+ // own server with a key on an internet address: share it with everybody or keep it?
+ var host=u.replace(/^[a-z]+:\/\//i,'').split(/[\/:]/)[0].toLowerCase();
+ var home=!host.includes('.')||/^(localhost|10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)||/\.(local|lan|home|internal)$/.test(host);
+ var share=false,N=String.fromCharCode(10);
+ if(o&&k&&S.share&&u&&!home&&confirm('Поделиться сервером с остальными?'+N+N+'OK — отдать его в общий список вместе с API-ключом.'+N+'Отмена — пользоваться только у себя.'))
+  share=confirm('Адрес и API-ключ попадут в общий список: сервер смогут подключить все пользователи JacCollector, и их поиски пойдут на ваш сервер. Забрать ключ обратно нельзя — только сменить его в Jackett.'+N+N+'Точно поделиться?');
+ m.style.color='#8a93a0';m.textContent='Добавляю…';
+ post('/jc/add',{url:document.getElementById('url').value,own:document.getElementById('own').checked?'1':'0',key:document.getElementById('key').value,sharekey:share?'1':'0'}).then(function(r){
+  if(r.ok){m.style.color='#3ccf8e';m.textContent=share?'Добавлен, проверяю и отправляю в общий список…':'Добавлен, проверяю связь…';document.getElementById('url').value='';document.getElementById('key').value='';load();setTimeout(load,4000)}
   else{m.style.color='#ef5d5d';m.textContent=r.error}}).catch(function(){m.style.color='#ef5d5d';m.textContent='Нет связи с приставкой'})};
 document.getElementById('probe').onclick=function(){post('/jc/probe',{}).then(function(r){var m=document.getElementById('msg');
  if(r.ok){m.style.color='#8a93a0';m.textContent='Проверяю серверы…';setTimeout(load,5000);setTimeout(load,12000)}else{m.style.color='#f0b429';m.textContent=r.error}})};

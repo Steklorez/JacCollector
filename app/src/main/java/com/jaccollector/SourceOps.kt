@@ -9,15 +9,13 @@ import android.content.Context
 object SourceOps {
     enum class Level { OK, WARN, BAD, OFF, NONE }
 
-    /** Adds a server typed by the user. Returns an error to show, or null when added. */
-    fun add(ctx: Context, input: String, own: Boolean, key: String): String? {
-        val u = input.trim()
-        if (u.isEmpty()) return "Введите адрес"
-        // a home address typed without "http://" is almost always plain http (Jackett at home)
-        val homeHost = u.substringBefore('/').substringBefore(':').lowercase()
-        val home = !u.contains("://") && (homeHost == "localhost" || homeHost.endsWith(".local") ||
-            Regex("(10|127)\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+").matches(homeHost))
-        val base = Store.normalizeUrl(if (home) "http://$u" else u)
+    /**
+     * Adds a server typed by the user. Returns an error to show, or null when added.
+     * [shareKey]: the user confirmed sharing their server with a key with everybody (key included).
+     */
+    fun add(ctx: Context, input: String, own: Boolean, key: String, shareKey: Boolean = false): String? {
+        if (input.isBlank()) return "Введите адрес"
+        val base = baseUrl(input)
         val name = base.substringAfter("://")
         val cur = Store.sources(ctx).toMutableList()
         // the same server under http and https is still the same server
@@ -32,8 +30,37 @@ object SourceOps {
         Store.saveSources(ctx, cur)
         Aggregator.probeNew(ctx, listOf(src))
         if (!own) Community.shareInBackground(ctx, src)
+        else if (shareKey) Community.shareInBackground(ctx, src, withKey = true)
         return null
     }
+
+    /** Shares a server with a key that is already in the list (its owner confirmed). */
+    fun shareWithKey(ctx: Context, url: String): String? {
+        if (!Store.shareEnabled(ctx)) return "Общий список выключен — включите его в разделе «Загрузить»"
+        val src = Store.sources(ctx).firstOrNull { Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true) }
+            ?: return "Сервер не найден"
+        if (!Community.canShareWithKey(src)) return "Делиться можно только сервером с ключом на интернет-адресе (не домашним)"
+        Community.shareInBackground(ctx, src, withKey = true)
+        return null
+    }
+
+    /** The address as it will be stored. */
+    fun baseUrl(input: String): String {
+        val u = input.trim()
+        // a home address typed without "http://" is almost always plain http (Jackett at home)
+        val homeHost = u.substringBefore('/').substringBefore(':').lowercase()
+        val home = !u.contains("://") && (homeHost == "localhost" || homeHost.endsWith(".local") ||
+            Regex("(10|127)\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+").matches(homeHost))
+        return Store.normalizeUrl(if (home) "http://$u" else u)
+    }
+
+    /**
+     * After "Add": should the user be asked whether to share the server with everybody?
+     * Only for one's own server with a key on an internet address, with the shared list on.
+     */
+    fun asksToShare(ctx: Context, input: String, own: Boolean, key: String): Boolean =
+        own && key.isNotBlank() && input.isNotBlank() && Store.shareEnabled(ctx) &&
+            Community.canShareWithKey(Source("", baseUrl(input), apiKey = key.trim()))
 
     /** Switches a server on or off; a manual choice overrides the community mark. */
     fun toggle(ctx: Context, url: String) {

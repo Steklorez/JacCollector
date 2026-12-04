@@ -33,9 +33,17 @@ object Community {
 
     // ---------- sharing ----------
 
-    /** Only public servers are shared: no keys, no LAN/localhost addresses. */
-    fun isShareable(src: Source): Boolean {
-        if (src.apiKey.isNotBlank()) return false
+    /** Only public servers are shared automatically: no keys, no LAN/localhost addresses. */
+    fun isShareable(src: Source): Boolean = src.apiKey.isBlank() && publicHost(src)
+
+    /**
+     * A server with a key on a public address: shared only when its owner asks for it and
+     * confirms (the key goes into the shared list together with the address).
+     */
+    fun canShareWithKey(src: Source): Boolean = src.apiKey.isNotBlank() && publicHost(src)
+
+    /** The address is on the internet, not in the home network. */
+    fun publicHost(src: Source): Boolean {
         val host = try { URI(src.url).host?.lowercase() } catch (e: Exception) { null } ?: return false
         if (!host.contains('.')) return false
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") ||
@@ -88,13 +96,18 @@ object Community {
         "${u.scheme.lowercase()}://${u.host.lowercase()}$port"
     } catch (e: Exception) { null }
 
-    /** Sends the address in the background if sharing is on. Never throws. */
-    fun shareInBackground(ctx: Context, src: Source) {
-        if (!Store.shareEnabled(ctx) || !isShareable(src)) return
+    /**
+     * Sends the address in the background if sharing is on. Never throws.
+     * [withKey]: the owner of a server with a key confirmed sharing it, key included.
+     */
+    fun shareInBackground(ctx: Context, src: Source, withKey: Boolean = false) {
+        if (!Store.shareEnabled(ctx)) return
+        if (if (withKey) !canShareWithKey(src) else !isShareable(src)) return
+        val key = if (withKey) src.apiKey.trim() else ""
         val app = ctx.applicationContext
         val base0 = baseOf(src.url) ?: return
         // the same address once every 12 hours, and at most a few addresses a day from one box
-        if (!Store.allow(app, "share:$base0", 12 * 60 * 60 * 1000L)) return
+        if (!Store.allow(app, (if (withKey) "sharekey:" else "share:") + base0, 12 * 60 * 60 * 1000L)) return
         if (!Store.takeDaily(app, "shares", MAX_SHARES_PER_DAY)) return
         Thread {
             try {
@@ -113,7 +126,8 @@ object Community {
                 // a Jackett/JacRed JSON that has a "Results" list. Dead hosts, ordinary websites and
                 // typos are dropped here and never leave the box.
                 try {
-                    val body = Aggregator.searchBody(base, "", listOf("Query" to "matrix"), 5000)
+                    // a live Jackett searches the trackers right now: give it more time
+                    val body = Aggregator.searchBody(base, key, listOf("Query" to "matrix"), if (withKey) 15000 else 5000)
                     val arr = JSONObject(body).get("Results") as JSONArray
                     results = arr.length()
                     adult = hasAdult(arr)
@@ -124,7 +138,7 @@ object Community {
                 // How "Russian" the server is: releases with Cyrillic titles for a Russian query.
                 try {
                     Thread.sleep(1000)
-                    val arr = JSONObject(Aggregator.searchBody(base, "", listOf("Query" to "Матрица"), 5000).ifEmpty { "{}" })
+                    val arr = JSONObject(Aggregator.searchBody(base, key, listOf("Query" to "Матрица"), if (withKey) 15000 else 5000).ifEmpty { "{}" })
                         .optJSONArray("Results") ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         if (CYRILLIC.containsMatchIn(arr.optJSONObject(i)?.optString("Title") ?: "")) ru++
@@ -136,7 +150,7 @@ object Community {
                     RequestLog.add("not shared $base: 18+ trackers")
                     return@Thread
                 }
-                submit(app, base, results, ru, deviceLang(), versionName(app))
+                submit(app, base, results, ru, deviceLang(), versionName(app), key)
             } catch (e: Exception) {
                 RequestLog.add("share failed: ${e.message}")
             }
@@ -170,7 +184,7 @@ object Community {
     /** System language, e.g. "ru", "en", "uk". */
     fun deviceLang(): String = java.util.Locale.getDefault().language.lowercase().take(5)
 
-    private fun submit(ctx: Context, base: String, results: Int, ru: Int, lang: String, version: String) {
+    private fun submit(ctx: Context, base: String, results: Int, ru: Int, lang: String, version: String, key: String) {
         // One record per install and address: submissions/{address}/by/{uid}. Sending the same
         // address again overwrites this install's own record, so one install cannot inflate counts.
         val fields = JSONObject()
@@ -179,8 +193,11 @@ object Community {
             .put("results", JSONObject().put("integerValue", results.coerceIn(0, 100000).toString()))
             .put("ru", JSONObject().put("integerValue", ru.coerceIn(0, 100000).toString()))
             .put("lang", JSONObject().put("stringValue", lang))
+        // only when the owner confirmed sharing the server together with its key
+        if (key.isNotEmpty()) fields.put("key", JSONObject().put("stringValue", key.take(200)))
         val code = upsert(ctx, { uid -> DOC_PREFIX + docId(base) + "/by/" + uid }, fields)
-        RequestLog.add(if (code == 200) "shared $base" else "share $base: HTTP $code")
+        val what = if (key.isNotEmpty()) "$base (with key)" else base
+        RequestLog.add(if (code == 200) "shared $what" else "share $what: HTTP $code")
     }
 
     /** Address -> document id, e.g. https://jacred.su -> https_jacred.su */
@@ -231,13 +248,23 @@ object Community {
     // ---------- public list ----------
 
     /** One server of the public list. */
-    class Entry(val name: String, val url: String, val lang: String, val recommended: Boolean, val dead: Boolean)
+    class Entry(val name: String, val url: String, val lang: String, val recommended: Boolean, val dead: Boolean,
+                /** Key of a server its owner shared together with the key; empty for JacReds. */
+                val apiKey: String = "")
 
     class Catalog(val entries: List<Entry>, val removed: Set<String>)
 
     private fun parse(text: String): Catalog {
         val root = JSONObject(text)
-        val arr = root.optJSONArray("sources") ?: JSONArray()
+        // Servers shared with their key are kept apart from "sources": versions before 1.2.1 do not
+        // know about keys, would add them without one and only collect refusals. In the published
+        // file they are a scrambled string in "sig" (like the addresses in the APK, see Hidden).
+        val arr = JSONArray()
+        root.optJSONArray("sources")?.let { a -> for (i in 0 until a.length()) arr.put(a.opt(i)) }
+        val keyed: JSONArray? = root.optString("sig").takeIf { it.isNotEmpty() }?.let {
+            try { JSONArray(Hidden.open(it)) } catch (_: Exception) { null }
+        }
+        keyed?.let { a -> for (i in 0 until a.length()) arr.put(a.opt(i)) }
         val list = ArrayList<Entry>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -251,6 +278,7 @@ object Community {
                 lang = o.optString("lang", "ru").lowercase().replace(" ", "").take(20).ifBlank { "ru" },
                 recommended = o.optBoolean("recommended", false),
                 dead = o.optString("status", "") == "dead",
+                apiKey = o.optString("apiKey", "").trim().take(200),
             ))
         }
         val removed = HashSet<String>()
@@ -335,7 +363,9 @@ object Community {
                 var n = s
                 if (s.isPublic && e != null) {
                     if (e.dead && s.enabled && !s.communityOff) n = s.copy(enabled = false, communityOff = true)
-                    if (!e.dead && s.communityOff) n = s.copy(enabled = true, communityOff = false)
+                    if (!e.dead && s.communityOff) n = n.copy(enabled = true, communityOff = false)
+                    // the owner of a shared server changed its key
+                    if (e.apiKey != s.apiKey) n = n.copy(apiKey = e.apiKey)
                 }
                 if (n != s) changed = true
                 result.add(n)
@@ -345,7 +375,7 @@ object Community {
             for (e in cat.entries) {
                 val key = e.url.lowercase()
                 if (!e.recommended || e.dead || key in have || key in dismissed || key in cat.removed) continue
-                val s = Source(e.name, e.url, true, lang = e.lang)
+                val s = Source(e.name, e.url, true, apiKey = e.apiKey, lang = e.lang)
                 result.add(s)
                 fresh.add(s)
                 have.add(key)
@@ -367,7 +397,7 @@ object Community {
         val cur = Store.sources(ctx).toMutableList()
         if (cur.any { Store.normalizeUrl(it.url).equals(e.url, true) }) return
         Store.undismiss(ctx, e.url)
-        val s = Source(e.name, e.url, !e.dead, lang = e.lang, communityOff = e.dead)
+        val s = Source(e.name, e.url, !e.dead, apiKey = e.apiKey, lang = e.lang, communityOff = e.dead)
         cur.add(s)
         Store.saveSources(ctx, cur.sortedBy { Store.priority(it, deviceLang()) })
         Aggregator.probeNew(ctx, listOf(s))
@@ -383,7 +413,8 @@ object Community {
      * answering here. At most once every 12 hours per server per box; only public-list servers.
      */
     fun reportHealth(ctx: Context, src: Source, ok: Boolean) {
-        if (!Store.shareEnabled(ctx) || !src.isPublic || !isShareable(src)) return
+        // public-list servers only (some of them come with a key their owner shared)
+        if (!Store.shareEnabled(ctx) || !src.isPublic || !publicHost(src)) return
         val base = baseOf(src.url) ?: return
         val now = System.currentTimeMillis()
         if (now - Store.lastReport(ctx, base) < REPORT_EVERY_MS) return

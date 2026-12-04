@@ -599,7 +599,7 @@ class MainActivity : Activity() {
         })
         outer.addView(table)
         outer.addView(if (narrow)
-            tv("Нажмите на сервер — подробности, выключить или удалить. «Ждать» — сколько ждать ответа источников", 11f, DIM).apply { setPadding(0, dp(8), 0, 0) }
+            tv("Нажмите на сервер — подробности, выключить или удалить. «Ждать» — сколько ждать ответа источников (ответят раньше — результат сразу; «всех» — дождаться каждого)", 11f, DIM).apply { setPadding(0, dp(8), 0, 0) }
         else
             tv("OK на сервере — подробности, выключить или удалить  ·  OK на «Ждать» — сколько ждать ответа источников", 11f, DIM).apply { setPadding(0, dp(8), 0, 0); singleLine() })
         buildSources()
@@ -841,8 +841,182 @@ class MainActivity : Activity() {
                 Store.saveSources(this, cur)
                 buildSources()
             }
-            .setNeutralButton("Отмена", null)
+            .apply {
+                // one's own server with a key: the owner may share it with everybody
+                if (!src.isPublic && Community.canShareWithKey(src) && Store.shareEnabled(this@MainActivity))
+                    setNeutralButton("Поделиться…") { _, _ -> confirmShareKey(src.name) { shareKeyNow(src.url) } }
+                else setNeutralButton("Отмена", null)
+            }
             .show()
+    }
+
+    private val SHARE_KEY_WARNING = "Адрес и API-ключ попадут в общий список: сервер смогут подключить все " +
+        "пользователи JacCollector, и их поиски пойдут на ваш сервер.\n\n" +
+        "Забрать ключ обратно нельзя — только сменить его в Jackett.\n\nТочно поделиться?"
+
+    private val SHARE_CHOICE_TEXT = "Можно пользоваться сервером только у себя, а можно отдать его в общий список " +
+        "вместе с API-ключом — тогда его смогут подключить другие пользователи JacCollector."
+
+    /** Asks once more: the address and the key will be seen by everybody who uses the shared list. */
+    private fun confirmShareKey(name: String, onNo: (() -> Unit)? = null, onYes: () -> Unit) {
+        val opts = ArrayList<Choice>()
+        opts.add(Choice("Да, поделиться", ChoiceStyle.GOLD, onYes))
+        if (onNo != null) opts.add(Choice("Нет, только у себя", ChoiceStyle.GREEN, onNo))
+        opts.add(Choice("Отмена", ChoiceStyle.PLAIN) {})
+        choiceDialog("Поделиться $name?", SHARE_KEY_WARNING, opts)
+    }
+
+    private enum class ChoiceStyle { GREEN, GOLD, PLAIN }
+
+    /** Brightness of the buttons the remote is not on. */
+    private val DIMMED = 0.45f
+
+    /**
+     * Gold button: a gold sheen sliding across, and a bright spark running around the frame
+     * (a rotating sweep gradient on the border). [phase] 0..1 is driven by an animator.
+     * Focused: a white outer frame on top.
+     */
+    private class GoldDrawable(private val radius: Float, private val border: Float) : android.graphics.drawable.Drawable() {
+        var phase = 0f
+        var focused = false
+        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+        private val white = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            color = Color.WHITE
+        }
+        private val rect = android.graphics.RectF()
+        private val m = android.graphics.Matrix()
+        private val gold = intArrayOf(Color.rgb(184, 116, 8), Color.rgb(255, 190, 50), Color.rgb(255, 240, 175),
+            Color.rgb(255, 190, 50), Color.rgb(184, 116, 8))
+
+        override fun draw(c: android.graphics.Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            // sheen: a gold gradient twice as wide as the button, sliding to the right
+            val sheen = android.graphics.LinearGradient(0f, 0f, w, 0f, gold, null, android.graphics.Shader.TileMode.MIRROR)
+            m.setTranslate(phase * 2 * w, 0f)
+            sheen.setLocalMatrix(m)
+            fill.shader = sheen
+            rect.set(b.left + border, b.top + border, b.right - border, b.bottom - border)
+            c.drawRoundRect(rect, radius, radius, fill)
+            // the running spark: a sweep gradient with one bright arc, turned by the phase
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val sweep = android.graphics.SweepGradient(cx, cy,
+                // a dim gold frame all around, a long bright tail and a white-hot head
+                intArrayOf(Color.argb(110, 255, 180, 40), Color.argb(110, 255, 180, 40), Color.rgb(255, 170, 20),
+                    Color.rgb(255, 225, 120), Color.WHITE, Color.argb(110, 255, 180, 40)),
+                floatArrayOf(0f, 0.45f, 0.75f, 0.9f, 0.95f, 1f))
+            m.setRotate(phase * 720f, cx, cy) // twice around per sheen cycle
+            sweep.setLocalMatrix(m)
+            ring.shader = sweep
+            ring.strokeWidth = border
+            rect.set(b.left + border / 2, b.top + border / 2, b.right - border / 2, b.bottom - border / 2)
+            // focused: a white frame, the spark keeps running over it
+            if (focused) {
+                white.strokeWidth = border
+                c.drawRoundRect(rect, radius + border / 2, radius + border / 2, white)
+            }
+            c.drawRoundRect(rect, radius + border / 2, radius + border / 2, ring)
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+    }
+
+    private class Choice(val label: String, val style: ChoiceStyle, val action: () -> Unit)
+
+    /**
+     * A dialog in the app's own look with big coloured buttons, one under another (easy with a
+     * remote): green = the safe choice, gold (shimmering) = sharing, plain = cancel.
+     */
+    private fun choiceDialog(title: String, message: String, options: List<Choice>) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            background = shape(PANEL, LINE, dp(1), dp(16))
+        }
+        panel.addView(tv(title, 20f, TEXT, medium))
+        panel.addView(tv(message, 14f, MUTED).apply { setPadding(0, dp(10), 0, dp(16)); setLineSpacing(0f, 1.15f) })
+        val dialog = AlertDialog.Builder(this).setView(panel).setCancelable(true).create()
+        val animators = ArrayList<android.animation.ValueAnimator>()
+        var first: View? = null
+        for (o in options) {
+            val b = TextView(this).apply {
+                text = o.label
+                textSize = 15f
+                typeface = medium
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isClickable = true
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+            }
+            when (o.style) {
+                ChoiceStyle.GREEN -> {
+                    b.setTextColor(Color.WHITE)
+                    val fill = Color.rgb(31, 158, 99)
+                    b.background = states(focused = shape(fill, Color.WHITE, dp(3), dp(10)), normal = shape(fill, fill, dp(1), dp(10)))
+                }
+                ChoiceStyle.PLAIN -> {
+                    b.setTextColor(TEXT)
+                    b.background = states(focused = shape(PANEL2, Color.WHITE, dp(3), dp(10)), normal = shape(PANEL2, LINE, dp(1), dp(10)))
+                }
+                ChoiceStyle.GOLD -> {
+                    b.setTextColor(Color.rgb(43, 24, 0))
+                    val g = GoldDrawable(dp(10).toFloat(), dp(4).toFloat())
+                    // the sheen runs along the button, a bright spark runs around its frame
+                    val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 3600
+                        repeatCount = android.animation.ValueAnimator.INFINITE
+                        interpolator = android.view.animation.LinearInterpolator()
+                        addUpdateListener { g.phase = it.animatedValue as Float; g.invalidateSelf() }
+                    }
+                    animators.add(anim)
+                    b.background = g
+                    b.tag = g
+                    anim.start()
+                }
+            }
+            // which button the remote is on must be obvious: it grows a little and is fully lit,
+            // the others are dimmed
+            // (on a phone nothing is "on" a button: all stay bright)
+            if (!narrow) b.alpha = DIMMED
+            b.setOnFocusChangeListener { v, has ->
+                (v.tag as? GoldDrawable)?.let { it.focused = has; it.invalidateSelf() }
+                if (!narrow) v.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f)
+                    .alpha(if (has) 1f else DIMMED).setDuration(150).start()
+            }
+            b.setOnClickListener { dialog.dismiss(); o.action() }
+            panel.addView(b)
+            if (first == null) first = b
+        }
+        // room for the grown button
+        panel.clipChildren = false
+        panel.clipToPadding = false
+        dialog.setOnDismissListener { animators.forEach { it.cancel() } }
+        // the first (safe) button is chosen from the start, once the window can take focus
+        dialog.setOnShowListener {
+            first?.post {
+                val f = first ?: return@post
+                f.requestFocus()
+                // the window may hand focus over before the listener sees it: light it up anyway
+                if (!narrow && f.isFocused) { f.alpha = 1f; f.scaleX = 1.05f; f.scaleY = 1.05f }
+            }
+        }
+        dialog.show()
+        // the app's own dark panel instead of the system dialog frame
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+    }
+
+    private fun shareKeyNow(url: String) {
+        val err = SourceOps.shareWithKey(this, url)
+        Toast.makeText(this, err ?: "Проверяю сервер и отправляю в общий список", Toast.LENGTH_LONG).show()
     }
 
     private fun addSourceDialog() {
@@ -851,12 +1025,17 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), 0)
         }
         val url = EditText(this).apply {
+            id = View.generateViewId()
             hint = "адрес, например jacred.su"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
         }
         // The API key is needed only for one's own Jackett, so it is hidden behind a checkbox.
         val key = EditText(this).apply {
+            id = View.generateViewId()
             hint = "API key Jackett (можно пусто)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            isSingleLine = true
             visibility = View.GONE
         }
         val shareNote = TextView(this).apply {
@@ -866,10 +1045,15 @@ class MainActivity : Activity() {
             visibility = if (Store.shareEnabled(this@MainActivity)) View.VISIBLE else View.GONE
         }
         val own = CheckBox(this).apply {
+            id = View.generateViewId()
             text = "Свой сервер (например Jackett дома)"
             textSize = 15f
+            // with a remote: address -> checkbox -> key, explicitly (the key field appears later)
+            nextFocusDownId = key.id
             setOnCheckedChangeListener { _, checked ->
                 key.visibility = if (checked) View.VISIBLE else View.GONE
+                // go straight to the key field, so it is reachable with the remote at once
+                if (checked && hasFocus()) key.post { key.requestFocus() }
                 url.hint = if (checked) "адрес, например http://192.168.1.10:9117" else "адрес, например jacred.su"
                 // own servers are never shared
                 shareNote.visibility =
@@ -887,6 +1071,8 @@ class MainActivity : Activity() {
         }
         box.addView(url)
         box.addView(own)
+        url.nextFocusDownId = own.id
+        key.nextFocusUpId = own.id
         box.addView(key)
         box.addView(shareNote)
         val community = Store.shareEnabled(this)
@@ -908,16 +1094,26 @@ class MainActivity : Activity() {
                 val u = url.text.toString().trim()
                 if (u.isNotEmpty()) {
                     // same rules as the web page (SourceOps)
-                    val err = SourceOps.add(this, u, own.isChecked, key.text.toString())
-                    if (err != null) {
-                        AlertDialog.Builder(this)
-                            .setTitle("Не добавлен")
-                            .setMessage(err)
-                            .setPositiveButton("Понятно", null)
-                            .show()
-                        return@setPositiveButton
+                    val add = { share: Boolean ->
+                        val err = SourceOps.add(this, u, own.isChecked, key.text.toString(), share)
+                        if (err != null) {
+                            AlertDialog.Builder(this)
+                                .setTitle("Не добавлен")
+                                .setMessage(err)
+                                .setPositiveButton("Понятно", null)
+                                .show()
+                        } else buildSources()
                     }
-                    buildSources()
+                    // one's own server with a key on an internet address: share it or keep it?
+                    if (SourceOps.asksToShare(this, u, own.isChecked, key.text.toString()))
+                        choiceDialog("Поделиться сервером с остальными?", SHARE_CHOICE_TEXT, listOf(
+                            Choice("Использовать только у себя", ChoiceStyle.GREEN) { add(false) },
+                            Choice("Поделиться с остальными", ChoiceStyle.GOLD) {
+                                confirmShareKey(u.substringAfter("://").trimEnd('/'), onNo = { add(false) }) { add(true) }
+                            },
+                            Choice("Отмена", ChoiceStyle.PLAIN) {},
+                        ))
+                    else add(false)
                 }
             }
             .setNegativeButton("Отмена", null)
@@ -950,7 +1146,9 @@ class MainActivity : Activity() {
 
     private fun updateDeadline() {
         // on a phone a chevron hints that the tile is tapped to change it
-        deadlineValue?.text = "%.1f сек".format(Store.deadlineMs(this) / 1000.0) + if (narrow) "  ›" else ""
+        val ms = Store.deadlineMs(this)
+        deadlineValue?.text = (if (ms == Store.WAIT_ALL_MS) "всех" else "%.1f сек".format(ms / 1000.0)) +
+            if (narrow) "  ›" else ""
     }
 
     // ---------- page: shared list ----------
@@ -968,7 +1166,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(14))
         }
-        catalogChips = listOf("Все", "Подключены", "Не подключены", "Рекомендуемые", "Не отвечают").mapIndexed { i, t ->
+        catalogChips = listOf("Все", "Подключены", "Не подключены", "Не отвечают").mapIndexed { i, t ->
             chip(t).apply {
                 isSelected = i == catalogFilter
                 setOnClickListener {
@@ -1070,8 +1268,8 @@ class MainActivity : Activity() {
         val have = haveUrls()
         val filters: List<(Community.Entry) -> Boolean> = listOf(
             { _ -> true }, { e -> e.url.lowercase() in have }, { e -> e.url.lowercase() !in have },
-            { e -> e.recommended }, { e -> e.dead })
-        val names = listOf("Все", "Подключены", "Не подключены", "Рекомендуемые", "Не отвечают")
+            { e -> e.dead })
+        val names = listOf("Все", "Подключены", "Не подключены", "Не отвечают")
         catalogChips.forEachIndexed { i, c -> c.text = "${names[i]}  ${all.count(filters[i])}" }
         val shown = all.filter(filters[catalogFilter])
         catalogFooter?.text = "${shown.size} из ${all.size}" + (syncShort()?.let { "  ·  список обновлён $it" } ?: "")
@@ -1093,15 +1291,28 @@ class MainActivity : Activity() {
             minimumHeight = dp(52)
             setPadding(dp(14), dp(8), dp(14), dp(8))
         }
+        // the rating shows which server is better: a coloured number and a 10-step bar under it
+        val scoreCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = col(if (narrow) dp(54) else dp(84))
+        }
         val scoreBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
-            layoutParams = col(if (narrow) dp(54) else dp(84))
         }
-        val scoreColor = when { r == null -> DIM; e.dead -> DIM; r.score >= 7 -> TEXT; r.score >= 4 -> WARN; else -> BAD }
+        val scoreColor = when { r == null -> DIM; e.dead -> DIM; r.score >= 9 -> OK; r.score >= 7 -> TEXT; r.score >= 4 -> WARN; else -> BAD }
         scoreBox.addView(tv(r?.score?.toString() ?: "—", 18f, scoreColor, medium))
         if (r != null) scoreBox.addView(tv(" (${r.boxes})", 11f, DIM).apply { setPadding(0, 0, 0, dp(2)) })
-        row.addView(scoreBox)
+        scoreCol.addView(scoreBox)
+        if (r != null && !e.dead) scoreCol.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(3), 0, 0)
+            for (i in 0 until 10) addView(View(this@MainActivity).apply {
+                background = rounded(if (i < r.score) scoreColor else LINE, dp(1))
+                layoutParams = LinearLayout.LayoutParams(dp(if (narrow) 3 else 5), dp(4)).apply { rightMargin = dp(1) }
+            })
+        })
+        row.addView(scoreCol)
 
         val nameCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1109,22 +1320,12 @@ class MainActivity : Activity() {
         }
         val nameLine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         nameLine.addView(tv(e.name, 15f, if (e.dead) DIM else TEXT, medium).apply { singleLine() })
-        // on a phone the badge goes to the second line, so a long name is not squeezed
+        // on a phone the languages go to the second line, so a long name is not squeezed
         val badgeLine = if (narrow) LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(3), 0, 0)
         } else nameLine
-        if (e.recommended) badgeLine.addView(TextView(this).apply {
-            text = "РЕКОМЕНДУЕМ"
-            textSize = 9f
-            letterSpacing = 0.08f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(207, 224, 255))
-            background = rounded(Color.rgb(26, 43, 74), dp(4))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { if (narrow) rightMargin = dp(8) else leftMargin = dp(10) }
-        })
         nameCol.addView(nameLine)
         val langs = e.lang.split(',').filter { it.isNotBlank() }.map(::langLabel)
         if (narrow) {
@@ -1185,8 +1386,8 @@ class MainActivity : Activity() {
             // chip counters follow the change; the list itself stays, so the remote keeps its place
             val all = catalogEntries()
             val counts = listOf(all.size, all.count { it.url.lowercase() in have },
-                all.count { it.url.lowercase() !in have }, all.count { it.recommended }, all.count { it.dead })
-            val names = listOf("Все", "Подключены", "Не подключены", "Рекомендуемые", "Не отвечают")
+                all.count { it.url.lowercase() !in have }, all.count { it.dead })
+            val names = listOf("Все", "Подключены", "Не подключены", "Не отвечают")
             catalogChips.forEachIndexed { i, c -> c.text = "${names[i]}  ${counts[i]}" }
         }
         return row

@@ -70,7 +70,12 @@ object Store {
         }
     }
 
-    val DEADLINES = listOf(1500, 2500, 4000, 7000, 12000)
+    /**
+     * "Wait for all": as long as the slowest server may take (connect 15 s + answer up to 30 s).
+     * Like every other choice it ends at once when the last server has answered.
+     */
+    const val WAIT_ALL_MS = 45000
+    val DEADLINES = listOf(1500, 2500, 4000, 7000, 12000, WAIT_ALL_MS)
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

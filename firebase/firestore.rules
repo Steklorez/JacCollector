@@ -39,11 +39,15 @@ service cloud.firestore {
     match /submissions/{id}/by/{iid} {
       allow read, delete: if false;
       allow create, update: if isOwner(iid)
-        && request.resource.data.keys().hasOnly(['url', 'v', 'results', 'ru', 'lang', 'at'])
+        && request.resource.data.keys().hasOnly(['url', 'v', 'results', 'ru', 'lang', 'at', 'key'])
         && validUrl(request.resource.data.url)
         && urlMatches(id, request.resource.data.url)
         && request.resource.data.at == request.time
         && validMeta(request.resource.data)
+        // since 1.2.1: the owner of a server with an API key may share it together with the key
+        && (!('key' in request.resource.data)
+            || (request.resource.data.key is string && request.resource.data.key.size() > 0
+                && request.resource.data.key.size() <= 200))
         && onceADay();
     }
 
