@@ -58,12 +58,26 @@ def main() -> None:
             continue
         if datetime.fromisoformat(at.replace("Z", "+00:00")) < since:
             continue
-        s = stats.setdefault(url, {"ok": 0, "fail": 0})
+        s = stats.setdefault(url, {"ok": 0, "fail": 0, "modes": {}})
         s["ok" if ok else "fail"] += 1  # one document per box, so these are distinct boxes
+        if ok:
+            m_raw = f.get("m", {}).get("integerValue")
+            if m_raw is not None:
+                try:
+                    m = int(m_raw)
+                    if m >= 0:
+                        s["modes"][m] = s["modes"].get(m, 0) + 1
+                except ValueError:
+                    pass
     servers = {}
     for url, s in sorted(stats.items()):
         boxes = s["ok"] + s["fail"]
-        servers[url] = {"score": round(10 * s["ok"] / boxes), "boxes": boxes, "ok": s["ok"], "fail": s["fail"]}
+        entry = {"score": round(10 * s["ok"] / boxes), "boxes": boxes, "ok": s["ok"], "fail": s["fail"]}
+        if s["modes"]:
+            best_m = max(s["modes"].items(), key=lambda kv: (kv[1], -kv[0]))[0]
+            if best_m > 0:
+                entry["m"] = best_m
+        servers[url] = entry
     result = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "days": DAYS, "servers": servers}
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False, indent=1)

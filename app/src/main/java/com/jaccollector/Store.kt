@@ -171,6 +171,20 @@ object Store {
     fun gap(c: Context, name: String): Long = prefs(c).getLong("gap_$name", 0)
     fun setGap(c: Context, name: String, v: Long) = prefs(c).edit().putLong("gap_$name", v).apply()
 
+    /** Learned request mode per normalized server URL (-1 = not yet learned). */
+    fun mode(c: Context, url: String): Int = try {
+        val k = normalizeUrl(url).lowercase()
+        val o = JSONObject(prefs(c).getString("modes", "{}") ?: "{}")
+        if (o.has(k)) o.optInt(k, -1) else -1
+    } catch (e: Exception) { -1 }
+
+    fun setMode(c: Context, url: String, mode: Int) {
+        val k = normalizeUrl(url).lowercase()
+        val o = try { JSONObject(prefs(c).getString("modes", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+        if (mode < 0) o.remove(k) else o.put(k, mode)
+        prefs(c).edit().putString("modes", o.toString()).apply()
+    }
+
     /** Last copy of the shared rating (ratings.json). */
     fun ratingsCache(c: Context): String? = prefs(c).getString("ratings", null)
     fun setRatingsCache(c: Context, v: String) = prefs(c).edit().putString("ratings", v).apply()

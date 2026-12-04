@@ -178,8 +178,8 @@ object Aggregator {
      * called before every request after the first one and may refuse it.
      */
     fun searchBody(base: String, apiKey: String, params: List<Pair<String, String>>,
-                   connectMs: Int, beforeNext: () -> Boolean = { true }): String =
-        Wire.search(base, apiKey, params, connectMs, beforeNext) ?: run {
+                   connectMs: Int, mode: Int = 0, beforeNext: () -> Boolean = { true }): String =
+        Wire.search(base, apiKey, params, connectMs, mode, beforeNext) ?: run {
             val p = ArrayList(params)
             if (apiKey.isNotBlank()) p.add("apikey" to apiKey)
             val qs = p.joinToString("&") { enc(it.first) + "=" + enc(it.second) }
@@ -264,21 +264,45 @@ object Aggregator {
         if (!takeToken(st)) throw LocalLimit()
         val t0 = System.currentTimeMillis()
         val wasDown = st.failures >= FAILS_TO_BENCH
+        val base = Store.normalizeUrl(src.url)
+        val savedMode = Store.mode(ctx, base)
+        var mode = if (savedMode >= 0) savedMode else Community.modeHint(ctx, base)
+        val tried = HashSet<Int>()
         try {
-            val body = searchBody(Store.normalizeUrl(src.url), src.apiKey, params, 15000) {
-                // the second request waits out the careful-mode gap and counts in the budget too
-                val w = takeSlot(st)
-                if (w > 0) Thread.sleep(w)
-                w >= 0 && st.rateLimitedUntil <= System.currentTimeMillis() && takeToken(st)
+            var out: List<JSONObject>
+            while (true) {
+                try {
+                    val body = searchBody(base, src.apiKey, params, 15000, mode) {
+                        // the second request waits out the careful-mode gap and counts in the budget too
+                        val w = takeSlot(st)
+                        if (w > 0) Thread.sleep(w)
+                        w >= 0 && st.rateLimitedUntil <= System.currentTimeMillis() && takeToken(st)
+                    }
+                    val results = (if (body.isEmpty()) null else JSONObject(body).optJSONArray("Results")) ?: JSONArray()
+                    val parsed = ArrayList<JSONObject>(results.length())
+                    for (i in 0 until results.length()) {
+                        val it = results.optJSONObject(i) ?: continue
+                        normalizeItem(it, src.name)
+                        parsed.add(it)
+                    }
+                    if (isDecoy(params, parsed)) throw Decoy()
+                    out = parsed
+                    break
+                } catch (e: Exception) {
+                    // no usable answer this way: try the server's next request mode, if it has one,
+                    // and remember the one that works
+                    val unusable = e is Decoy || (e is HttpStatus && e.code == 403)
+                    if (!unusable) throw e
+                    tried.add(mode)
+                    val next = Wire.nextMode(base, mode)?.takeIf { it !in tried } ?: throw e
+                    val w = takeSlot(st)
+                    if (w < 0 || st.rateLimitedUntil > System.currentTimeMillis() || !takeToken(st)) throw e
+                    Thread.sleep(maxOf(QUERY_DELAY_MS, w))
+                    if (st.rateLimitedUntil > System.currentTimeMillis()) throw e
+                    mode = next
+                }
             }
-            val results = (if (body.isEmpty()) null else JSONObject(body).optJSONArray("Results")) ?: JSONArray()
-            val out = ArrayList<JSONObject>(results.length())
-            for (i in 0 until results.length()) {
-                val it = results.optJSONObject(i) ?: continue
-                normalizeItem(it, src.name)
-                out.add(it)
-            }
-            if (isDecoy(params, out)) throw Decoy()
+            if (mode != savedMode && (mode != 0 || savedMode >= 0)) Store.setMode(ctx, base, mode)
             cache.put(src.name + "|" + queryKey, out)
             st.langs.addAll(detectLangs(out))
             st.failures = 0

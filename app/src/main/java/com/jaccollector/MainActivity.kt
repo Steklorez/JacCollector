@@ -1016,7 +1016,7 @@ class MainActivity : Activity() {
 
     private fun shareKeyNow(url: String) {
         val err = SourceOps.shareWithKey(this, url)
-        Toast.makeText(this, err ?: "Проверяю сервер и отправляю в общий список", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, err ?: "Проверяю сервер и отправляю в общий список — итог в «Журнале»", Toast.LENGTH_LONG).show()
     }
 
     private fun addSourceDialog() {
@@ -1102,7 +1102,11 @@ class MainActivity : Activity() {
                                 .setMessage(err)
                                 .setPositiveButton("Понятно", null)
                                 .show()
-                        } else buildSources()
+                        } else {
+                            buildSources()
+                            if (share) Toast.makeText(this, "Проверяю сервер и отправляю в общий список — итог в «Журнале»",
+                                Toast.LENGTH_LONG).show()
+                        }
                     }
                     // one's own server with a key on an internet address: share it or keep it?
                     if (SourceOps.asksToShare(this, u, own.isChecked, key.text.toString()))

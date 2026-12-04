@@ -19,7 +19,21 @@ object SourceOps {
         val name = base.substringAfter("://")
         val cur = Store.sources(ctx).toMutableList()
         // the same server under http and https is still the same server
-        if (cur.any { Store.normalizeUrl(it.url).substringAfter("://").equals(name, true) }) return "$name уже есть в списке"
+        val i = cur.indexOfFirst { Store.normalizeUrl(it.url).substringAfter("://").equals(name, true) }
+        if (i >= 0) {
+            // already there, and the user asked to share it: share the one in the list
+            // (with the key just typed, if there is one)
+            if (own && shareKey) {
+                val typed = key.trim()
+                if (typed.isNotEmpty() && typed != cur[i].apiKey) {
+                    cur[i] = cur[i].copy(apiKey = typed)
+                    Store.saveSources(ctx, cur)
+                }
+                return shareWithKey(ctx, cur[i].url)
+            }
+            return "$name уже есть в списке" +
+                if (cur[i].apiKey.isNotBlank()) ". Чтобы поделиться им, откройте его в «Активных» и нажмите «Поделиться…»" else ""
+        }
         val src = Source(name, base, true, if (own) key.trim() else "")
         if (!Store.shareEnabled(ctx) && !Community.isPersonal(src)) {
             return "$name — публичный адрес. Без общего списка можно добавлять только личные серверы " +

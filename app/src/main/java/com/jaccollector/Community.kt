@@ -107,7 +107,8 @@ object Community {
         val app = ctx.applicationContext
         val base0 = baseOf(src.url) ?: return
         // the same address once every 12 hours, and at most a few addresses a day from one box
-        if (!Store.allow(app, (if (withKey) "sharekey:" else "share:") + base0, 12 * 60 * 60 * 1000L)) return
+        // (sharing with a key is the owner's explicit choice: a retry after a failed check must work)
+        if (!withKey && !Store.allow(app, "share:$base0", 12 * 60 * 60 * 1000L)) return
         if (!Store.takeDaily(app, "shares", MAX_SHARES_PER_DAY)) return
         Thread {
             try {
@@ -145,6 +146,14 @@ object Community {
                     }
                     if (hasAdult(arr)) adult = true
                 } catch (_: Exception) {}
+                // A query that adult trackers always answer and ordinary ones hardly ever: if an
+                // adult tracker is connected to this server, it shows up here.
+                if (!adult) try {
+                    Thread.sleep(1000)
+                    val arr = JSONObject(Aggregator.searchBody(base, key, listOf("Query" to ADULT_PROBE), if (withKey) 15000 else 5000).ifEmpty { "{}" })
+                        .optJSONArray("Results") ?: JSONArray()
+                    if (hasAdult(arr)) adult = true
+                } catch (_: Exception) {}
                 // Servers that index adult trackers are not collected (the user can still use them).
                 if (adult) {
                     RequestLog.add("not shared $base: 18+ trackers")
@@ -168,15 +177,17 @@ object Community {
             "pornotorrent|kinkyporn|fappaizuri|pornhd|porn|xxx|hentai",
         RegexOption.IGNORE_CASE)
 
-    /** True if a test search shows adult trackers or releases in the XXX category (6000-6999). */
+    /** The adult test search: a studio name every adult tracker has plenty of. */
+    private const val ADULT_PROBE = "brazzers"
+
+    /**
+     * True if a test search shows releases from adult trackers. A single XXX release on an
+     * ordinary tracker (The Pirate Bay has such a section) does not make a server an 18+ one.
+     */
     private fun hasAdult(arr: JSONArray): Boolean {
         for (i in 0 until arr.length()) {
             val it = arr.optJSONObject(i) ?: continue
             if (ADULT_TRACKERS.containsMatchIn(it.optString("Tracker", ""))) return true
-            val cats = it.optJSONArray("Category") ?: continue
-            for (j in 0 until cats.length()) {
-                if (cats.optInt(j, 0) in 6000..6999) return true
-            }
         }
         return false
     }
@@ -292,10 +303,31 @@ object Community {
      * Rating of one server from the reports of different boxes over the last days:
      * [score] 0..10 = share of boxes where it worked, [boxes] = how many boxes reported.
      */
-    class Rating(val score: Int, val boxes: Int)
+    class Rating(val score: Int, val boxes: Int, val mode: Int = 0)
 
     /** Minimum number of different boxes for a rating to be shown. */
     const val MIN_BOXES = 3
+
+    @Volatile private var hintsRaw: String? = null
+    @Volatile private var hintsMap: Map<String, Int> = emptyMap()
+
+    /** Preferred request mode hinted by community reports (0 when unknown). */
+    fun modeHint(ctx: Context, url: String): Int {
+        val raw = Store.ratingsCache(ctx) ?: return 0
+        if (raw !== hintsRaw && raw != hintsRaw) {
+            hintsMap = try {
+                val o = JSONObject(raw).optJSONObject("servers") ?: JSONObject()
+                HashMap<String, Int>().apply {
+                    for (k in o.keys()) {
+                        val m = o.optJSONObject(k)?.optInt("m", 0) ?: 0
+                        if (m > 0) put(Store.normalizeUrl(k).lowercase(), m)
+                    }
+                }
+            } catch (_: Exception) { emptyMap() }
+            hintsRaw = raw
+        }
+        return hintsMap[Store.normalizeUrl(url).lowercase()] ?: 0
+    }
 
     /** url (lower case, no trailing slash) -> rating, from the last downloaded ratings.json. */
     fun ratings(ctx: Context): Map<String, Rating> = try {
@@ -303,7 +335,11 @@ object Community {
         val out = HashMap<String, Rating>()
         for (k in o.keys()) {
             val r = o.optJSONObject(k) ?: continue
-            out[Store.normalizeUrl(k).lowercase()] = Rating(r.optInt("score", 0).coerceIn(0, 10), r.optInt("boxes", 0))
+            out[Store.normalizeUrl(k).lowercase()] = Rating(
+                r.optInt("score", 0).coerceIn(0, 10),
+                r.optInt("boxes", 0),
+                r.optInt("m", 0).coerceAtLeast(0),
+            )
         }
         out
     } catch (e: Exception) { emptyMap() }
