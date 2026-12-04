@@ -44,6 +44,9 @@ class MainActivity : Activity() {
         const val BOOSTY = "https://boosty.to/steklorez"
         const val KOFI = "https://ko-fi.com/I3I0273OYI"
 
+        /** The window, while it exists: the update closes it before Android replaces the app. */
+        @Volatile var current: java.lang.ref.WeakReference<MainActivity>? = null
+
         val BG = Color.rgb(11, 13, 16)
         val PANEL = Color.rgb(18, 21, 26)
         val PANEL2 = Color.rgb(25, 30, 37)
@@ -121,6 +124,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = java.lang.ref.WeakReference(this)
         Tls.init(applicationContext) // Let's Encrypt root for Android < 7.1.1
         CollectorService.start(this)
         window.decorView.setBackgroundColor(BG)
@@ -183,6 +187,11 @@ class MainActivity : Activity() {
     override fun onPause() {
         ui.removeCallbacks(ticker)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (current?.get() === this) current = null
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")

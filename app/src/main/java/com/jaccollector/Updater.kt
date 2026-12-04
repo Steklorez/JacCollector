@@ -246,6 +246,11 @@ class UpdateReceiver : BroadcastReceiver() {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                // Close our window now, while the system asks "install?". Android 11 on the Shield
+                // crashes its whole UI (IndexOutOfBounds in RootWindowContainer.handleAppDied) when
+                // the installer kills an app whose window is still on screen; with no window left
+                // there is nothing for it to tidy up. Runs on the main thread (receivers do).
+                MainActivity.current?.get()?.let { if (!it.isFinishing) it.finishAndRemoveTask() }
             }
             PackageInstaller.STATUS_SUCCESS -> RequestLog.add("update: installed")
             else -> RequestLog.add("update failed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
