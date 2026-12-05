@@ -19,6 +19,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -513,31 +514,21 @@ class MainActivity : Activity() {
             background = shape(PANEL, LINE, dp(1), dp(12))
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) }
         }
-        val t1 = tile("Сервер Jackett", 2.2f)
-        val addrRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        serverDot = dot(DIM).also { addrRow.addView(it) }
-        serverAddr = tv("127.0.0.1:${Store.PORT}", 17f, TEXT).apply {
-            typeface = Typeface.MONOSPACE
-            setPadding(dp(10), 0, 0, 0)
-        }.also { addrRow.addView(it) }
+        // Two addresses, each copied with OK / a tap: one for the Jackett players (NUM, Lampa...),
+        // one for Stremio (JacCollector as a Stremio add-on, see StremioServe)
+        val t1 = tile(if (narrow) "Адреса для плееров · нажмите — скопировать" else "Адреса для плееров · OK — скопировать", 2.2f)
+        val jackettAddr = "127.0.0.1:${Store.PORT}"
+        val stremioAddr = "http://127.0.0.1:${Store.PORT}${StremioServe.PATH}"
+        val jackettRow = addrLine("NUM, Lampa и др. · Jackett, ключ любой", jackettAddr, "Jackett")
+        val addrRow = jackettRow.getChildAt(1) as LinearLayout
+        serverDot = dot(DIM).also { addrRow.addView(it, 0) }
+        serverAddr = addrRow.getChildAt(1) as TextView
+        serverAddr?.setPadding(dp(10), 0, 0, 0)
         // the home-network address sits on the same line, to keep the strip low
-        serverLan = tv("", 11f, DIM).apply { setPadding(dp(12), 0, 0, 0); singleLine() }.also { addrRow.addView(it) }
-        t1.addView(addrRow)
-        if (narrow) {
-            // on a phone the address is copied with a tap, to paste it into the player
-            t1.addView(tv("В плеере: Jackett — этот адрес, ключ любой. Нажмите, чтобы скопировать", 11f, MUTED)
-                .apply { setPadding(0, dp(4), 0, 0) })
-            t1.isClickable = true
-            t1.isFocusable = true
-            t1.background = states(focused = shape(PANEL2, Color.WHITE, dp(2), dp(12)), normal = shape(Color.TRANSPARENT, 0, 0, dp(12)))
-            t1.setOnClickListener {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("Jackett", "127.0.0.1:${Store.PORT}"))
-                Toast.makeText(this, "Скопировано: 127.0.0.1:${Store.PORT}", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            t1.addView(tv("В плеере: Jackett — этот адрес, ключ любой", 11f, MUTED).apply { setPadding(0, dp(4), 0, 0); singleLine() })
-        }
+        serverLan = tv("", 11f, DIM).apply { setPadding(dp(12), 0, 0, 0); singleLine() }.also { addrRow.addView(it, 2) }
+        t1.addView(jackettRow)
+        t1.addView(addrLine("Stremio · Дополнения → Добавить", stremioAddr, "Stremio")
+            .apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6) })
         strip.addView(t1)
         val t2 = tile("Работают", 1f)
         workValue = tv("—", 18f, TEXT, medium).also { t2.addView(it) }
@@ -599,12 +590,38 @@ class MainActivity : Activity() {
         })
         outer.addView(table)
         outer.addView(if (narrow)
-            tv("Нажмите на сервер — подробности, выключить или удалить. «Ждать» — сколько ждать ответа источников (ответят раньше — результат сразу; «всех» — дождаться каждого)", 11f, DIM).apply { setPadding(0, dp(8), 0, 0) }
+            tv("Нажмите на сервер — подробности, выключить или удалить. «Ждать» — сколько ждать ответа источников (ответят раньше — результат сразу; не больше 30 с)", 11f, DIM).apply { setPadding(0, dp(8), 0, 0) }
         else
             tv("OK на сервере — подробности, выключить или удалить  ·  OK на «Ждать» — сколько ждать ответа источников", 11f, DIM).apply { setPadding(0, dp(8), 0, 0); singleLine() })
         buildSources()
         updateDeadline()
         return outer
+    }
+
+    /**
+     * One player address: a caption, the address and "Скопировать"; OK (or a tap) copies it.
+     * Child 1 is the row with the address (the Jackett line adds its status dot there).
+     */
+    private fun addrLine(caption: String, addr: String, clipLabel: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+        isClickable = true
+        isFocusable = true
+        background = states(focused = shape(PANEL2, Color.WHITE, dp(2), dp(10)), normal = shape(Color.TRANSPARENT, 0, 0, dp(10)))
+        addView(tv(caption, 11f, MUTED).apply { singleLine() })
+        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        // the long Stremio address must fit the tile whole: smaller, no extra label on the line
+        row.addView(tv(addr, if (addr.length > 20) 12f else 17f, TEXT).apply {
+            typeface = Typeface.MONOSPACE
+            singleLine()
+        })
+        addView(row)
+        setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(clipLabel, addr))
+            Toast.makeText(this@MainActivity, "Скопировано: $addr", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun tile(label: String, weight: Float) = LinearLayout(this).apply {
@@ -826,9 +843,21 @@ class MainActivity : Activity() {
             if (st?.lastError != null) append("\nПоследняя ошибка: ${st.lastError}")
             else if (st != null && st.lastCount >= 0) append("\nПоследний ответ: ${st.lastCount} шт за ${st.lastMs} мс")
         }
-        AlertDialog.Builder(this)
+        val canShare = !src.isPublic && Community.canShareWithKey(src) && Store.shareEnabled(this)
+        var dialog: AlertDialog? = null
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(TextView(this@MainActivity).apply { text = info; textSize = 14f })
+            // the dialog has room for three buttons; sharing (own keyed servers only) goes here
+            if (canShare) addView(Button(this@MainActivity).apply {
+                text = "Поделиться…"
+                setOnClickListener { dialog?.dismiss(); confirmShareKey(src.name) { shareKeyNow(src.url) } }
+            })
+        }
+        dialog = AlertDialog.Builder(this)
             .setTitle(src.name)
-            .setMessage(info)
+            .setView(body)
             .setPositiveButton(if (src.enabled) "Выключить" else "Включить") { _, _ ->
                 // a manual choice overrides the community mark
                 cur[index] = src.copy(enabled = !src.enabled, communityOff = false)
@@ -841,11 +870,10 @@ class MainActivity : Activity() {
                 Store.saveSources(this, cur)
                 buildSources()
             }
-            .apply {
-                // one's own server with a key: the owner may share it with everybody
-                if (!src.isPublic && Community.canShareWithKey(src) && Store.shareEnabled(this@MainActivity))
-                    setNeutralButton("Поделиться…") { _, _ -> confirmShareKey(src.name) { shareKeyNow(src.url) } }
-                else setNeutralButton("Отмена", null)
+            // a test search on this server only (Back closes the dialog)
+            .setNeutralButton("Проверить") { _, _ ->
+                val err = Aggregator.probeSingle(this, src) { runOnUiThread { buildSources() } }
+                Toast.makeText(this, err ?: "Проверяю ${src.name}…", Toast.LENGTH_SHORT).show()
             }
             .show()
     }
@@ -1125,10 +1153,10 @@ class MainActivity : Activity() {
     }
 
     private fun probe(btn: View) {
-        // anti-spam: every 30 s at most, button off while checking
-        if (!Store.allow(this, "probe_btn", 30_000)) {
+        // anti-spam: every 60 s at most, button off while checking
+        if (!Store.allow(this, "probe_btn", 60_000)) {
             Toast.makeText(this, "Проверка только что была, можно снова через " +
-                "${Store.waitSeconds(this, "probe_btn", 30_000)} с", Toast.LENGTH_SHORT).show()
+                "${Store.waitSeconds(this, "probe_btn", 60_000)} с", Toast.LENGTH_SHORT).show()
             return
         }
         btn.isEnabled = false
@@ -1151,7 +1179,8 @@ class MainActivity : Activity() {
     private fun updateDeadline() {
         // on a phone a chevron hints that the tile is tapped to change it
         val ms = Store.deadlineMs(this)
-        deadlineValue?.text = (if (ms == Store.WAIT_ALL_MS) "всех" else "%.1f сек".format(ms / 1000.0)) +
+        // whole seconds without ",0" (12 сек), the short ones with one decimal (2,5 сек)
+        deadlineValue?.text = (if (ms % 1000 == 0) "${ms / 1000} сек" else "%.1f сек".format(ms / 1000.0)) +
             if (narrow) "  ›" else ""
     }
 

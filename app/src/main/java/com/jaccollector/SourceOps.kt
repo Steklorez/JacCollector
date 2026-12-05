@@ -16,10 +16,11 @@ object SourceOps {
     fun add(ctx: Context, input: String, own: Boolean, key: String, shareKey: Boolean = false): String? {
         if (input.isBlank()) return "Введите адрес"
         val base = baseUrl(input)
-        val name = base.substringAfter("://")
+        val bare = base.substringAfter("://")
+        val name = if (StremioAddon.isAddon(base)) StremioAddon.displayName(base) else bare
         val cur = Store.sources(ctx).toMutableList()
         // the same server under http and https is still the same server
-        val i = cur.indexOfFirst { Store.normalizeUrl(it.url).substringAfter("://").equals(name, true) }
+        val i = cur.indexOfFirst { Store.normalizeUrl(it.url).substringAfter("://").equals(bare, true) }
         if (i >= 0) {
             // already there, and the user asked to share it: share the one in the list
             // (with the key just typed, if there is one)
@@ -60,7 +61,7 @@ object SourceOps {
 
     /** The address as it will be stored. */
     fun baseUrl(input: String): String {
-        val u = input.trim()
+        val u = StremioAddon.fixScheme(input)
         // a home address typed without "http://" is almost always plain http (Jackett at home)
         val homeHost = u.substringBefore('/').substringBefore(':').lowercase()
         val home = !u.contains("://") && (homeHost == "localhost" || homeHost.endsWith(".local") ||

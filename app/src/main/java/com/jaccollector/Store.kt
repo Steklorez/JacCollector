@@ -71,11 +71,12 @@ object Store {
     }
 
     /**
-     * "Wait for all": as long as the slowest server may take (connect 15 s + answer up to 30 s).
-     * Like every other choice it ends at once when the last server has answered.
+     * The longest wait: 30 s (there was a "wait for all" of 45 s, the time the slowest server may
+     * take, but a player waiting that long is no use). Every choice ends at once when the last
+     * server has answered; a server answering later is cached and helps the next search.
      */
-    const val WAIT_ALL_MS = 45000
-    val DEADLINES = listOf(1500, 2500, 4000, 7000, 12000, WAIT_ALL_MS)
+    const val WAIT_ALL_MS = 30000
+    val DEADLINES = listOf(1500, 2500, 4000, 7000, 12000, 17000, 25000, WAIT_ALL_MS)
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -223,7 +224,8 @@ object Store {
         prefs(c).edit().putStringSet("dismissed", s).apply()
     }
 
-    fun deadlineMs(c: Context): Int = prefs(c).getInt("deadline", 2500)
+    // a saved 45 s "wait for all" of older versions becomes the new 30 s one
+    fun deadlineMs(c: Context): Int = prefs(c).getInt("deadline", 2500).coerceAtMost(WAIT_ALL_MS)
     fun setDeadlineMs(c: Context, v: Int) = prefs(c).edit().putInt("deadline", v).apply()
 
     /** Turns "jacred.su", "http://x:9117/" etc. into a base URL without trailing slash. */

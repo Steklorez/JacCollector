@@ -154,6 +154,16 @@ class HttpServer(private val ctx: Context, private val port: Int) {
         val lower = path.lowercase()
         val noKey = query.filter { !it.first.equals("apikey", true) }
         return when {
+            // Stremio add-on (see StremioServe)
+            lower == StremioServe.PATH -> {
+                RequestLog.add("stremio manifest")
+                Triple(200, "application/json; charset=utf-8", StremioServe.manifest().toByteArray())
+            }
+            lower.matches(Regex("/stream/(movie|series)/[^/]+\\.json")) -> {
+                val seg = path.split('/')
+                val id = dec(seg[3].removeSuffix(".json"))
+                Triple(200, "application/json; charset=utf-8", StremioServe.streams(ctx, seg[2], id).toByteArray())
+            }
             lower.contains("/torznab") -> {
                 val t = noKey.firstOrNull { it.first == "t" }?.second ?: "search"
                 if (t == "caps") {
@@ -168,6 +178,8 @@ class HttpServer(private val ctx: Context, private val port: Int) {
                 }
             }
             lower.matches(Regex(".*/api/v2\\.0/indexers/[^/]+/results/?")) -> {
+                // all the player's params, untrimmed (adb logcat -s JacCollector), to see what it sends
+                android.util.Log.i("JacCollector", "search params: " + noKey.joinToString(" & ") { "${it.first}=${it.second}" })
                 val t0 = System.currentTimeMillis()
                 val ans = Aggregator.search(ctx, noKey)
                 RequestLog.search("search ${describe(noKey)} -> ${ans.items.size} in ${System.currentTimeMillis() - t0} ms", ans.perServer)

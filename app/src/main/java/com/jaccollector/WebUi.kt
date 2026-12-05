@@ -51,13 +51,24 @@ object WebUi {
                 json(JSONObject().put("ok", true))
             }
             method == "POST" && path == "/jc/probe" -> {
-                // same anti-spam as the button on the TV: every 30 s at most
-                if (!Store.allow(ctx, "probe_btn", 30_000)) {
+                // same anti-spam as the button on the TV: every 60 s at most
+                if (!Store.allow(ctx, "probe_btn", 60_000)) {
                     json(JSONObject().put("ok", false).put("error",
-                        "Проверка только что была, можно снова через ${Store.waitSeconds(ctx, "probe_btn", 30_000)} с"))
+                        "Проверка только что была, можно снова через ${Store.waitSeconds(ctx, "probe_btn", 60_000)} с"))
                 } else {
                     Thread { Aggregator.probe(ctx) }.start()
                     json(JSONObject().put("ok", true))
+                }
+            }
+            // one server only (its address in "url"); the result shows in /jc/state a moment later
+            method == "POST" && path == "/jc/probe1" -> {
+                val src = Store.sources(ctx).firstOrNull {
+                    Store.normalizeUrl(it.url).equals(Store.normalizeUrl(form["url"].orEmpty()), true)
+                }
+                if (src == null) json(JSONObject().put("ok", false).put("error", "Сервер не найден"))
+                else {
+                    val err = Aggregator.probeSingle(ctx, src)
+                    json(JSONObject().put("ok", err == null).put("error", err ?: ""))
                 }
             }
             else -> Answer(404, "text/plain", "not found".toByteArray())

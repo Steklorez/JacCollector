@@ -89,7 +89,7 @@ object Aggregator {
     class Answer(val items: List<JSONObject>, val report: List<JSONObject>, val perServer: List<String> = emptyList())
 
     /** [params] are the client's query params without the api key, in a stable order. */
-    fun search(ctx: Context, params: List<Pair<String, String>>): Answer {
+    fun search(ctx: Context, params: List<Pair<String, String>>, maxWaitMs: Int = Int.MAX_VALUE): Answer {
         val now = System.currentTimeMillis()
         val all = Store.sources(ctx).filter { it.enabled && it.url.isNotBlank() }
         var active = all.filter { state(it.name).benchedUntil < now }
@@ -107,7 +107,7 @@ object Aggregator {
             else pool.submit<List<JSONObject>> { fetch(app, src, params, queryKey) }
             src to f
         }
-        val deadline = now + Store.deadlineMs(ctx)
+        val deadline = now + minOf(Store.deadlineMs(ctx), maxWaitMs)
 
         val merged = LinkedHashMap<String, JSONObject>()
         val report = ArrayList<JSONObject>()
@@ -125,13 +125,16 @@ object Aggregator {
                 status = if (items != null) "late, cached" else "late"
             } catch (e: Exception) {
                 items = fromCache(src, queryKey)
-                status = "error"
+                // "slow down" (429) or our own per-server budget: a pause, not a breakdown
+                val c = e.cause ?: e
+                status = if (c is RateLimited || c is LocalLimit) "paused" else "error"
             }
             items?.forEach { mergeInto(merged, it) }
             perServer.add(src.name + " " + when (status) {
                 "ok" -> "${items?.size ?: 0}"
                 "late, cached" -> "${items?.size ?: 0} (не успел, из прошлого ответа)"
                 "late" -> "не успел"
+                "paused" -> if (items != null) "${items.size} (пауза, из прошлого ответа)" else "пауза"
                 else -> if (items != null) "${items.size} (ошибка, из прошлого ответа)" else "✗ ошибка"
             })
             report.add(JSONObject()
@@ -179,7 +182,8 @@ object Aggregator {
      */
     fun searchBody(base: String, apiKey: String, params: List<Pair<String, String>>,
                    connectMs: Int, mode: Int = 0, beforeNext: () -> Boolean = { true }): String =
-        Wire.search(base, apiKey, params, connectMs, mode, beforeNext) ?: run {
+        if (StremioAddon.isAddon(base)) StremioAddon.search(base, params, connectMs)
+        else Wire.search(base, apiKey, params, connectMs, mode, beforeNext) ?: run {
             val p = ArrayList(params)
             if (apiKey.isNotBlank()) p.add("apikey" to apiKey)
             val qs = p.joinToString("&") { enc(it.first) + "=" + enc(it.second) }
@@ -285,7 +289,9 @@ object Aggregator {
                         normalizeItem(it, src.name)
                         parsed.add(it)
                     }
-                    if (isDecoy(params, parsed)) throw Decoy()
+                    // a Stremio add-on answers for the film found, under release names that may
+                    // share no word with a Russian query
+                    if (!StremioAddon.isAddon(base) && isDecoy(params, parsed)) throw Decoy()
                     out = parsed
                     break
                 } catch (e: Exception) {
@@ -388,6 +394,25 @@ object Aggregator {
         }
     }
 
+    /**
+     * "Check" for one server (its menu, or POST /jc/probe1 on the web page). At most once a minute
+     * per server; returns a message to show when refused, null when started. [done] runs on the
+     * worker thread after the check (the server's state then holds the result).
+     */
+    fun probeSingle(ctx: Context, src: Source, done: () -> Unit = {}): String? {
+        val app = ctx.applicationContext
+        if (!Store.allow(app, "probe1:${src.name}", 60_000))
+            return "${src.name} только что проверялся, снова можно через ${Store.waitSeconds(app, "probe1:${src.name}", 60_000)} с"
+        val st = state(src.name)
+        if (st.rateLimitedUntil > System.currentTimeMillis())
+            return "${src.name} просил подождать (${st.lastError ?: "пауза"}), проверка позже"
+        st.benchedUntil = 0
+        pool.submit {
+            try { probeOne(app, src) } finally { done() }
+        }
+        return null
+    }
+
     /** Checks freshly added servers right away (in the background), so their status shows at once. */
     fun probeNew(ctx: Context, list: List<Source>) {
         if (list.isEmpty()) return
@@ -410,10 +435,19 @@ object Aggregator {
         if (state(src.name).rateLimitedUntil > System.currentTimeMillis()) return
         Store.setProbedAt(ctx, src.name, System.currentTimeMillis())
         val (en, ru) = Probes.random()
+        // what the check found goes to the request log ("Журнал"), one line per server
+        fun log(s: String) = RequestLog.add("проверка ${src.name}: $s")
+        fun err(e: Exception) = state(src.name).lastError ?: (e.message ?: e.javaClass.simpleName)
         // a refusal or a failure on the first search: do not send the second one
-        try { fetch(ctx, src, listOf("Query" to en), "probe-en-$en") } catch (_: Exception) { return }
+        val a = try { fetch(ctx, src, listOf("Query" to en), "probe-en-$en").size } catch (e: Exception) {
+            log("«$en» — ошибка: ${err(e)}"); return
+        }
+        // a Stremio add-on finds films by their English name (Cinemeta): a Russian test is always empty
+        if (StremioAddon.isAddon(src.url)) { log("«$en» $a за ${state(src.name).lastMs} мс"); return }
+        val ms = state(src.name).lastMs
         try { Thread.sleep(QUERY_DELAY_MS) } catch (_: InterruptedException) { return }
-        try { fetch(ctx, src, listOf("Query" to ru), "probe-ru-$ru") } catch (_: Exception) {}
+        val b = try { "${fetch(ctx, src, listOf("Query" to ru), "probe-ru-$ru").size}" } catch (e: Exception) { "ошибка: ${err(e)}" }
+        log("«$en» $a за $ms мс · «$ru» $b")
     }
 
     private val UK_TRACKERS = Regex("toloka|mazepa|hurtom|uakino|uaserial", RegexOption.IGNORE_CASE)

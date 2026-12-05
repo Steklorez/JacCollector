@@ -34,13 +34,13 @@ object Community {
     // ---------- sharing ----------
 
     /** Only public servers are shared automatically: no keys, no LAN/localhost addresses. */
-    fun isShareable(src: Source): Boolean = src.apiKey.isBlank() && publicHost(src)
+    fun isShareable(src: Source): Boolean = src.apiKey.isBlank() && publicHost(src) && !StremioAddon.isAddon(src.url)
 
     /**
      * A server with a key on a public address: shared only when its owner asks for it and
      * confirms (the key goes into the shared list together with the address).
      */
-    fun canShareWithKey(src: Source): Boolean = src.apiKey.isNotBlank() && publicHost(src)
+    fun canShareWithKey(src: Source): Boolean = src.apiKey.isNotBlank() && publicHost(src) && !StremioAddon.isAddon(src.url)
 
     /** The address is on the internet, not in the home network. */
     fun publicHost(src: Source): Boolean {
@@ -276,6 +276,9 @@ object Community {
             try { JSONArray(Hidden.open(it)) } catch (_: Exception) { null }
         }
         keyed?.let { a -> for (i in 0 until a.length()) arr.put(a.opt(i)) }
+        // Stremio add-ons (".../manifest.json") are kept apart too: versions before 1.2.3 would
+        // ask them like a JacRed server and only collect errors
+        root.optJSONArray("addons")?.let { a -> for (i in 0 until a.length()) arr.put(a.opt(i)) }
         val list = ArrayList<Entry>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -451,6 +454,8 @@ object Community {
     fun reportHealth(ctx: Context, src: Source, ok: Boolean) {
         // public-list servers only (some of them come with a key their owner shared)
         if (!Store.shareEnabled(ctx) || !src.isPublic || !publicHost(src)) return
+        // the rating is for JacRed servers; a Stremio add-on shares its host with other configurations
+        if (StremioAddon.isAddon(src.url)) return
         val base = baseOf(src.url) ?: return
         val now = System.currentTimeMillis()
         if (now - Store.lastReport(ctx, base) < REPORT_EVERY_MS) return
