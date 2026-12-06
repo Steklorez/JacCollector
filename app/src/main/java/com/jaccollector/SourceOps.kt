@@ -55,8 +55,19 @@ object SourceOps {
         val src = Store.sources(ctx).firstOrNull { Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true) }
             ?: return "Сервер не найден"
         if (!Community.canShareWithKey(src)) return "Делиться можно только сервером с ключом на интернет-адресе (не домашним)"
-        Community.shareInBackground(ctx, src, withKey = true)
-        return null
+        return Community.shareInBackground(ctx, src, withKey = true)
+    }
+
+    /**
+     * Shares a server without a key that the user added as their own (so it was not sent then).
+     * Same checks as for any public address: a working JacRed, no 18+, at most twice a day each.
+     */
+    fun shareOpen(ctx: Context, url: String): String? {
+        if (!Store.shareEnabled(ctx)) return "Общий список выключен — включите его в разделе «Загрузить»"
+        val src = Store.sources(ctx).firstOrNull { Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true) }
+            ?: return "Сервер не найден"
+        if (!Community.isShareable(src)) return "Делиться можно только сервером на интернет-адресе (не домашним и не дополнением Stremio)"
+        return Community.shareInBackground(ctx, src)
     }
 
     /** The address as it will be stored. */

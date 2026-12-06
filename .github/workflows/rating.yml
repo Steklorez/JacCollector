@@ -42,6 +42,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GIST_TOKEN }}
           GIST_ID: ${{ secrets.GIST_ID }}
         run: |
+          # request-mode hints measured by a separate checker (hints.json in the same gist, {url: mode});
+          # a mode the boxes themselves report wins
+          gh api "gists/$GIST_ID" --jq '.files["hints.json"].content // "{}"' > out/hints.json || echo '{}' > out/hints.json
+          python - <<'EOF'
+          import json
+          r = json.load(open('out/ratings.json'))
+          try:
+              hints = json.loads(open('out/hints.json').read() or '{}')
+          except ValueError:
+              hints = {}
+          for url, m in hints.items():
+              e = r['servers'].get(url.lower().rstrip('/'))
+              if e is not None and isinstance(m, int) and m > 0 and 'm' not in e:
+                  e['m'] = m
+          json.dump(r, open('out/ratings.json', 'w'), ensure_ascii=False, indent=1)
+          EOF
           python -c "import json; print(json.dumps({'files': {'ratings.json': {'content': open('out/ratings.json').read()}}}))" > out/patch.json
           gh api -X PATCH "gists/$GIST_ID" --input out/patch.json --silent
       # GitHub switches scheduled workflows off after 60 days without commits. Re-enabling it

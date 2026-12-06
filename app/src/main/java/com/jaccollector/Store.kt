@@ -207,6 +207,10 @@ object Store {
         prefs(c).edit().putString("reports", o.toString()).apply()
     }
 
+    /** When this box last got an address into the shared database (to tell "already sent" at once). */
+    fun sharedAt(c: Context, base: String): Long = prefs(c).getLong("sharedAt_${base.lowercase()}", 0)
+    fun setSharedAt(c: Context, base: String, t: Long) = prefs(c).edit().putLong("sharedAt_${base.lowercase()}", t).apply()
+
     fun lastSync(c: Context): Long = prefs(c).getLong("lastSync", 0)
     fun setLastSync(c: Context, v: Long) = prefs(c).edit().putLong("lastSync", v).apply()
 

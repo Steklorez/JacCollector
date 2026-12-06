@@ -96,20 +96,28 @@ object Community {
         "${u.scheme.lowercase()}://${u.host.lowercase()}$port"
     } catch (e: Exception) { null }
 
+    /** The shared database takes a box's record of an address once in 12 hours (firestore.rules onceADay). */
+    private const val RESUBMIT_MS = 12 * 60 * 60 * 1000L
+
     /**
      * Sends the address in the background if sharing is on. Never throws.
      * [withKey]: the owner of a server with a key confirmed sharing it, key included.
+     * Returns null when the check and sending started, or why nothing is sent (for the buttons).
      */
-    fun shareInBackground(ctx: Context, src: Source, withKey: Boolean = false) {
-        if (!Store.shareEnabled(ctx)) return
-        if (if (withKey) !canShareWithKey(src) else !isShareable(src)) return
+    fun shareInBackground(ctx: Context, src: Source, withKey: Boolean = false): String? {
+        if (!Store.shareEnabled(ctx)) return "Общий список выключен"
+        if (if (withKey) !canShareWithKey(src) else !isShareable(src)) return "Этот сервер в общий список не отправляется"
         val key = if (withKey) src.apiKey.trim() else ""
         val app = ctx.applicationContext
-        val base0 = baseOf(src.url) ?: return
+        val base0 = baseOf(src.url) ?: return "Неверный адрес"
+        // already in the shared database from this box: a repeat would only be refused (HTTP 403)
+        val left = Store.sharedAt(app, base0) + RESUBMIT_MS - System.currentTimeMillis()
+        if (left > 0) return "${src.name} уже отправлен в общий список, повторно — через ${(left + 3_599_999) / 3_600_000} ч"
         // the same address once every 12 hours, and at most a few addresses a day from one box
         // (sharing with a key is the owner's explicit choice: a retry after a failed check must work)
-        if (!withKey && !Store.allow(app, "share:$base0", 12 * 60 * 60 * 1000L)) return
-        if (!Store.takeDaily(app, "shares", MAX_SHARES_PER_DAY)) return
+        if (!withKey && !Store.allow(app, "share:$base0", 12 * 60 * 60 * 1000L))
+            return "${src.name} уже проверялся для общего списка недавно, итог в «Журнале»"
+        if (!Store.takeDaily(app, "shares", MAX_SHARES_PER_DAY)) return "На сегодня отправлено достаточно серверов, попробуйте завтра"
         Thread {
             try {
                 val base = base0
@@ -164,6 +172,7 @@ object Community {
                 RequestLog.add("share failed: ${e.message}")
             }
         }.start()
+        return null
     }
 
     private val CYRILLIC = Regex("[А-Яа-яЁё]")
@@ -208,7 +217,13 @@ object Community {
         if (key.isNotEmpty()) fields.put("key", JSONObject().put("stringValue", key.take(200)))
         val code = upsert(ctx, { uid -> DOC_PREFIX + docId(base) + "/by/" + uid }, fields)
         val what = if (key.isNotEmpty()) "$base (with key)" else base
-        RequestLog.add(if (code == 200) "shared $what" else "share $what: HTTP $code")
+        if (code == 200) Store.setSharedAt(ctx, base, System.currentTimeMillis())
+        RequestLog.add(when (code) {
+            200 -> "shared $what"
+            // the database takes one record per box and address in 12 hours
+            403 -> "share $what: уже отправлен за последние 12 ч"
+            else -> "share $what: HTTP $code"
+        })
     }
 
     /** Address -> document id, e.g. https://jacred.su -> https_jacred.su */

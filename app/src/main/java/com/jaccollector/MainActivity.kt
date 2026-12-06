@@ -19,7 +19,6 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -844,16 +843,33 @@ class MainActivity : Activity() {
             else if (st != null && st.lastCount >= 0) append("\nПоследний ответ: ${st.lastCount} шт за ${st.lastMs} мс")
         }
         val canShare = !src.isPublic && Community.canShareWithKey(src) && Store.shareEnabled(this)
+        // an internet server without a key, added as one's own (so not sent at the time)
+        val canShareOpen = !src.isPublic && Community.isShareable(src) && Store.shareEnabled(this)
         var dialog: AlertDialog? = null
+        var shimmer: android.animation.ValueAnimator? = null
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(8), dp(24), 0)
+            clipChildren = false
+            clipToPadding = false
             addView(TextView(this@MainActivity).apply { text = info; textSize = 14f })
-            // the dialog has room for three buttons; sharing (own keyed servers only) goes here
-            if (canShare) addView(Button(this@MainActivity).apply {
-                text = "Поделиться…"
-                setOnClickListener { dialog?.dismiss(); confirmShareKey(src.name) { shareKeyNow(src.url) } }
-            })
+            // the dialog has room for three buttons; sharing goes here, in the same gold as in
+            // every other place where something is sent to the shared list, and always confirmed
+            if (canShare || canShareOpen) {
+                val (b, anim) = goldButton("Поделиться…")
+                shimmer = anim
+                b.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+                b.setOnClickListener {
+                    dialog?.dismiss()
+                    if (canShare) confirmShareKey(src.name) { shareKeyNow(src.url) }
+                    else confirmShareOpen(src.name) {
+                        val err = SourceOps.shareOpen(this@MainActivity, src.url)
+                        Toast.makeText(this@MainActivity, err ?: "Проверяю сервер и отправляю в общий список — итог в «Журнале»",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+                addView(b)
+            }
         }
         dialog = AlertDialog.Builder(this)
             .setTitle(src.name)
@@ -875,7 +891,18 @@ class MainActivity : Activity() {
                 val err = Aggregator.probeSingle(this, src) { runOnUiThread { buildSources() } }
                 Toast.makeText(this, err ?: "Проверяю ${src.name}…", Toast.LENGTH_SHORT).show()
             }
+            .setOnDismissListener { shimmer?.cancel() }
             .show()
+    }
+
+    private val SHARE_OPEN_WARNING = "Адрес попадёт в общий список: сервер смогут подключить все пользователи " +
+        "JacCollector. Перед отправкой он проверяется — рабочий ли это JacRed и нет ли 18+.\n\nПоделиться?"
+
+    /** Sharing a server without a key: the same gold confirmation as for one with a key. */
+    private fun confirmShareOpen(name: String, onYes: () -> Unit) {
+        choiceDialog("Поделиться $name?", SHARE_OPEN_WARNING, listOf(
+            Choice("Да, поделиться", ChoiceStyle.GOLD, onYes),
+            Choice("Отмена", ChoiceStyle.PLAIN) {}))
     }
 
     private val SHARE_KEY_WARNING = "Адрес и API-ключ попадут в общий список: сервер смогут подключить все " +
@@ -959,6 +986,39 @@ class MainActivity : Activity() {
 
     private class Choice(val label: String, val style: ChoiceStyle, val action: () -> Unit)
 
+    /** Turns [b] into a shimmering gold button; the returned animator must be cancelled with its window. */
+    private fun makeGold(b: TextView): android.animation.ValueAnimator {
+        b.setTextColor(Color.rgb(43, 24, 0))
+        val g = GoldDrawable(dp(10).toFloat(), dp(4).toFloat())
+        // the sheen runs along the button, a bright spark runs around its frame
+        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 3600
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { g.phase = it.animatedValue as Float; g.invalidateSelf() }
+        }
+        b.background = g
+        b.tag = g
+        anim.start()
+        return anim
+    }
+
+    /** A gold button outside [choiceDialog] (the server menu): white frame when the remote is on it. */
+    private fun goldButton(label: String): Pair<TextView, android.animation.ValueAnimator> {
+        val b = TextView(this).apply {
+            text = label
+            textSize = 15f
+            typeface = medium
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val anim = makeGold(b)
+        b.setOnFocusChangeListener { v, has -> (v.tag as? GoldDrawable)?.let { it.focused = has; it.invalidateSelf() } }
+        return b to anim
+    }
+
     /**
      * A dialog in the app's own look with big coloured buttons, one under another (easy with a
      * remote): green = the safe choice, gold (shimmering) = sharing, plain = cancel.
@@ -995,21 +1055,7 @@ class MainActivity : Activity() {
                     b.setTextColor(TEXT)
                     b.background = states(focused = shape(PANEL2, Color.WHITE, dp(3), dp(10)), normal = shape(PANEL2, LINE, dp(1), dp(10)))
                 }
-                ChoiceStyle.GOLD -> {
-                    b.setTextColor(Color.rgb(43, 24, 0))
-                    val g = GoldDrawable(dp(10).toFloat(), dp(4).toFloat())
-                    // the sheen runs along the button, a bright spark runs around its frame
-                    val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = 3600
-                        repeatCount = android.animation.ValueAnimator.INFINITE
-                        interpolator = android.view.animation.LinearInterpolator()
-                        addUpdateListener { g.phase = it.animatedValue as Float; g.invalidateSelf() }
-                    }
-                    animators.add(anim)
-                    b.background = g
-                    b.tag = g
-                    anim.start()
-                }
+                ChoiceStyle.GOLD -> animators.add(makeGold(b))
             }
             // which button the remote is on must be obvious: it grows a little and is fully lit,
             // the others are dimmed
