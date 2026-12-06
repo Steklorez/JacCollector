@@ -1719,6 +1719,11 @@ class MainActivity : Activity() {
         box.addView(column("Ko-fi", KOFI, R.drawable.qr_kofi))
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(tv("JacCollector бесплатный и без рекламы. Если он вам пригодился — поддержите автора " +
+                "любой удобной суммой.", 16f, Color.WHITE).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(8), dp(16), 0)
+            })
             addView(tv(if (narrow) "Нажмите «Открыть» под нужным сервисом. Спасибо!"
                 else "Наведите камеру телефона на QR-код. Спасибо!", 14f, Color.LTGRAY).apply {
                 gravity = Gravity.CENTER
