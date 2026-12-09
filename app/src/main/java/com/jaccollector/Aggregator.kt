@@ -514,7 +514,7 @@ object Aggregator {
     }
 
     private val PLAIN_HEADERS = listOf(
-        "User-Agent" to "Mozilla/5.0 (Linux; Android) JacCollector/1.0",
+        "User-Agent" to "JacCollector/${BuildConfig.VERSION_NAME}",
         "Accept" to "application/json")
 
     /**
