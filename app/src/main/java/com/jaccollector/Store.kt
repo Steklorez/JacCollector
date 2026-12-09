@@ -43,7 +43,7 @@ object Store {
     private const val PREFS = "settings"
 
     val DEFAULT_SOURCES = listOf(
-        Source("jr.maxvol.pro", "https://jr.maxvol.pro", lang = "ru"),
+        Source("crab.rip", "https://crab.rip", lang = "ru"),
         Source("jacred.su", "https://jacred.su", lang = "ru"),
     )
 
