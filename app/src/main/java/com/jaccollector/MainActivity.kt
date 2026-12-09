@@ -127,6 +127,7 @@ class MainActivity : Activity() {
         current = java.lang.ref.WeakReference(this)
         Tls.init(applicationContext) // Let's Encrypt root for Android < 7.1.1
         CollectorService.start(this)
+        Aggregator.restore(applicationContext) // last known server statuses, no requests
         window.decorView.setBackgroundColor(BG)
         narrow = resources.configuration.screenWidthDp < 640
 
@@ -172,9 +173,11 @@ class MainActivity : Activity() {
         showPage(Page.SOURCES)
         // "Support" is the first menu item, but the remote starts on the active servers
         navItems[Page.SOURCES]?.requestFocus()
-        // servers never checked in this session get a quick check, so status and languages show up
+        // Opening the app sends nothing to servers whose status is already known (it is kept across
+        // restarts). Only a server this box has never asked at all gets one check, once.
         Aggregator.probeNew(this, Store.sources(this).filter {
-            (it.enabled || it.communityOff) && (Aggregator.states[it.name]?.lastAt ?: 0L) == 0L
+            (it.enabled || it.communityOff) && (Aggregator.states[it.name]?.lastAt ?: 0L) == 0L &&
+                Store.probedAt(this, it.name) == 0L
         })
     }
 

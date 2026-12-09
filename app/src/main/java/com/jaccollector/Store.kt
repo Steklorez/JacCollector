@@ -14,13 +14,15 @@ data class Source(
     val lang: String = "",
     /** Switched off because the public list marks it dead; switched back on when it recovers. */
     val communityOff: Boolean = false,
+    /** Switched off as a copy of this other server (same answers, see [Dupes]); empty = unique. */
+    val dupOf: String = "",
 ) {
     /** Came from the public list (as opposed to added by the user). */
     val isPublic get() = lang.isNotEmpty()
 
     fun toJson(): JSONObject = JSONObject()
         .put("name", name).put("url", url).put("enabled", enabled).put("apiKey", apiKey).put("lang", lang)
-        .put("communityOff", communityOff)
+        .put("communityOff", communityOff).put("dupOf", dupOf)
 
     companion object {
         fun fromJson(o: JSONObject) = Source(
@@ -30,6 +32,7 @@ data class Source(
             apiKey = o.optString("apiKey", ""),
             lang = o.optString("lang", ""),
             communityOff = o.optBoolean("communityOff", false),
+            dupOf = o.optString("dupOf", ""),
         )
     }
 }
@@ -42,9 +45,7 @@ object Store {
     val DEFAULT_SOURCES = listOf(
         Source("jr.maxvol.pro", "https://jr.maxvol.pro", lang = "ru"),
         Source("jacred.su", "https://jacred.su", lang = "ru"),
-        Source("jac.red", "https://jac.red", lang = "ru"),
         Source("jac.black", "https://jac.black", lang = "ru"),
-        Source("jacred.xyz", "https://jacred.xyz", lang = "ru"),
     )
 
     /**
@@ -169,6 +170,10 @@ object Store {
     fun probedAt(c: Context, name: String): Long = prefs(c).getLong("probed_$name", 0)
     fun setProbedAt(c: Context, name: String, v: Long) = prefs(c).edit().putLong("probed_$name", v).apply()
 
+    /** The last known status of a server (see Aggregator.saveStatus), shown after a restart. */
+    fun status(c: Context, name: String): String? = prefs(c).getString("st_$name", null)
+    fun setStatus(c: Context, name: String, v: String) = prefs(c).edit().putString("st_$name", v).apply()
+
     fun gap(c: Context, name: String): Long = prefs(c).getLong("gap_$name", 0)
     fun setGap(c: Context, name: String, v: Long) = prefs(c).edit().putLong("gap_$name", v).apply()
 
@@ -222,6 +227,21 @@ object Store {
         prefs(c).edit().putStringSet("dismissed", s).apply()
     }
     fun clearDismissed(c: Context) = prefs(c).edit().remove("dismissed").apply()
+    /** Hosts found to be copies of another server: host -> the server they copy (see [Dupes]). */
+    fun dupHosts(c: Context): Map<String, String> = try {
+        val o = org.json.JSONObject(prefs(c).getString("dup_hosts", "{}") ?: "{}")
+        o.keys().asSequence().associateWith { o.optString(it) }
+    } catch (_: Exception) { emptyMap() }
+    fun setDupHost(c: Context, host: String, of: String?) {
+        val m = HashMap(dupHosts(c))
+        if (of == null) m.remove(host.lowercase()) else m[host.lowercase()] = of
+        prefs(c).edit().putString("dup_hosts", org.json.JSONObject(m as Map<*, *>).toString()).apply()
+    }
+    /** Matches seen so far for a possible copy: "keeper|query1,query2". */
+    fun dupHits(c: Context, name: String): String = prefs(c).getString("duphit_$name", "") ?: ""
+    fun setDupHits(c: Context, name: String, v: String?) =
+        prefs(c).edit().apply { if (v == null) remove("duphit_$name") else putString("duphit_$name", v) }.apply()
+
     fun undismiss(c: Context, url: String) {
         val s = HashSet(dismissed(c))
         s.remove(normalizeUrl(url).lowercase())

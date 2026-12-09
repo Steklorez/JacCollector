@@ -78,6 +78,7 @@ object WebUi {
     private fun state(ctx: Context): JSONObject {
         val now = System.currentTimeMillis()
         val list = JSONArray()
+        Aggregator.restore(ctx)
         for (src in Store.sources(ctx)) {
             val st = Aggregator.states[src.name]
             val (text, level) = SourceOps.state(src, now)

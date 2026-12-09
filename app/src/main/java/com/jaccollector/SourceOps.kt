@@ -35,6 +35,7 @@ object SourceOps {
             return "$name уже есть в списке" +
                 if (cur[i].apiKey.isNotBlank()) ". Чтобы поделиться им, откройте его в «Активных» и нажмите «Поделиться…»" else ""
         }
+        Dupes.copyOf(ctx, base)?.let { return "$name отдаёт то же самое, что $it, — это копия, добавлять её не нужно" }
         val src = Source(name, base, true, if (own) key.trim() else "")
         if (!Store.shareEnabled(ctx) && !Community.isPersonal(src)) {
             return "$name — публичный адрес. Без общего списка можно добавлять только личные серверы " +
@@ -91,8 +92,11 @@ object SourceOps {
     /** Switches a server on or off; a manual choice overrides the community mark. */
     fun toggle(ctx: Context, url: String) {
         val cur = Store.sources(ctx).map {
-            if (Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true))
-                it.copy(enabled = !it.enabled, communityOff = false) else it
+            if (Store.normalizeUrl(it.url).equals(Store.normalizeUrl(url), true)) {
+                // switched on by hand: no longer a known copy (marked again if it still copies)
+                if (it.dupOf.isNotEmpty()) Dupes.forget(ctx, it)
+                it.copy(enabled = !it.enabled, communityOff = false, dupOf = "")
+            } else it
         }
         Store.saveSources(ctx, cur)
     }
@@ -108,6 +112,7 @@ object SourceOps {
     fun state(src: Source, now: Long = System.currentTimeMillis()): Pair<String, Level> {
         val st = Aggregator.states[src.name]
         return when {
+            src.dupOf.isNotEmpty() -> "Копия ${src.dupOf}" to Level.OFF
             src.communityOff -> "Не работает у других" to Level.BAD
             !src.enabled -> "Выключен" to Level.OFF
             st != null && st.rateLimitedUntil > now ->

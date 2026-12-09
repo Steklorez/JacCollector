@@ -112,6 +112,7 @@ object Aggregator {
         val merged = LinkedHashMap<String, JSONObject>()
         val report = ArrayList<JSONObject>()
         val perServer = ArrayList<String>()
+        val prints = ArrayList<Pair<Source, Set<String>>>()
         // servers resting after failures are not asked: say so, so the log explains a missing one
         all.filter { it !in active }.forEach { perServer.add("${it.name} — отдыхает") }
         for ((src, f) in futures) {
@@ -130,6 +131,7 @@ object Aggregator {
                 status = if (c is RateLimited || c is LocalLimit) "paused" else "error"
             }
             items?.forEach { mergeInto(merged, it) }
+            if (status == "ok" && items != null) prints.add(src to Dupes.fingerprint(items))
             perServer.add(src.name + " " + when (status) {
                 "ok" -> "${items?.size ?: 0}"
                 "late, cached" -> "${items?.size ?: 0} (не успел, из прошлого ответа)"
@@ -145,6 +147,7 @@ object Aggregator {
         }
         val sorted = merged.values.sortedByDescending { it.optInt("Seeders", 0) }
         healthSummary(app, all)
+        try { Dupes.observe(app, queryKey, prints) } catch (_: Exception) {}
         return Answer(sorted, report, perServer)
     }
 
@@ -374,6 +377,45 @@ object Aggregator {
         } finally {
             st.lastMs = System.currentTimeMillis() - t0
             st.lastAt = System.currentTimeMillis()
+            saveStatus(ctx, src.name, st)
+        }
+    }
+
+    // What the last answer of a server looked like is kept across restarts, so opening the app
+    // shows the known status at once and sends nothing to the servers.
+    private fun saveStatus(ctx: Context, name: String, st: SourceState) {
+        val langs = synchronized(st.langs) { st.langs.joinToString(",") }
+        Store.setStatus(ctx, name, listOf(st.lastAt, st.lastMs, st.lastCount, st.lastOkAt, st.lastFailAt, langs)
+            .joinToString("|") + "|" + (st.lastError ?: ""))
+    }
+
+    @Volatile private var restored = false
+
+    /** Loads the saved statuses once per process (cheap: local settings only, no network). */
+    fun restore(ctx: Context) {
+        if (restored) return
+        synchronized(this) {
+            if (restored) return
+            val now = System.currentTimeMillis()
+            for (src in Store.sources(ctx)) {
+                val st = state(src.name)
+                if (st.lastAt != 0L) continue
+                val (until, count) = Store.rateLimit(ctx, src.name)
+                if (until > now && until > st.rateLimitedUntil) {
+                    st.rateLimitedUntil = until; st.benchedUntil = maxOf(st.benchedUntil, until)
+                    st.rateLimits = maxOf(st.rateLimits, count)
+                }
+                val p = (Store.status(ctx, src.name) ?: continue).split("|", limit = 7)
+                if (p.size < 7) continue
+                st.lastMs = p[1].toLongOrNull() ?: 0L
+                st.lastCount = p[2].toIntOrNull() ?: -1
+                st.lastOkAt = p[3].toLongOrNull() ?: 0L
+                st.lastFailAt = p[4].toLongOrNull() ?: 0L
+                st.langs.addAll(p[5].split(",").filter { it.isNotBlank() })
+                st.lastError = p[6].ifEmpty { null }
+                st.lastAt = p[0].toLongOrNull() ?: 0L
+            }
+            restored = true
         }
     }
 

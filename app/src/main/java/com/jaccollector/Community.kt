@@ -107,6 +107,9 @@ object Community {
     fun shareInBackground(ctx: Context, src: Source, withKey: Boolean = false): String? {
         if (!Store.shareEnabled(ctx)) return "Общий список выключен"
         if (if (withKey) !canShareWithKey(src) else !isShareable(src)) return "Этот сервер в общий список не отправляется"
+        (src.dupOf.ifEmpty { null } ?: Dupes.copyOf(ctx, src.url))?.let {
+            return "${src.name} — копия $it, в общий список не отправляется"
+        }
         val key = if (withKey) src.apiKey.trim() else ""
         val app = ctx.applicationContext
         val base0 = baseOf(src.url) ?: return "Неверный адрес"
@@ -417,7 +420,7 @@ object Community {
                 var n = s
                 if (s.isPublic && e != null) {
                     if (e.dead && s.enabled && !s.communityOff) n = s.copy(enabled = false, communityOff = true)
-                    if (!e.dead && s.communityOff) n = n.copy(enabled = true, communityOff = false)
+                    if (!e.dead && s.communityOff && s.dupOf.isEmpty()) n = n.copy(enabled = true, communityOff = false)
                     // the owner of a shared server changed its key
                     if (e.apiKey != s.apiKey) n = n.copy(apiKey = e.apiKey)
                 }
@@ -425,10 +428,12 @@ object Community {
                 result.add(n)
             }
             val have = result.map { Store.normalizeUrl(it.url).lowercase() }.toHashSet()
+            val copies = Store.dupHosts(ctx)
             val fresh = ArrayList<Source>()
             for (e in cat.entries) {
                 val key = e.url.lowercase()
                 if (!e.recommended || e.dead || key in have || key in dismissed || key in cat.removed) continue
+                if (Dupes.host(e.url) in copies) continue // known copy of a server already here
                 val s = Source(e.name, e.url, true, apiKey = e.apiKey, lang = e.lang)
                 result.add(s)
                 fresh.add(s)
@@ -451,7 +456,9 @@ object Community {
         val cur = Store.sources(ctx).toMutableList()
         if (cur.any { Store.normalizeUrl(it.url).equals(e.url, true) }) return
         Store.undismiss(ctx, e.url)
-        val s = Source(e.name, e.url, !e.dead, apiKey = e.apiKey, lang = e.lang, communityOff = e.dead)
+        val copy = Dupes.copyOf(ctx, e.url)
+        val s = Source(e.name, e.url, !e.dead && copy == null, apiKey = e.apiKey, lang = e.lang,
+            communityOff = e.dead, dupOf = copy ?: "")
         cur.add(s)
         Store.saveSources(ctx, cur.sortedBy { Store.priority(it, deviceLang()) })
         Aggregator.probeNew(ctx, listOf(s))

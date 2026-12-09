@@ -1,8 +1,7 @@
 # Builds the signed release APK on GitHub, started by hand (Actions -> build -> Run workflow).
 # Everything that is not in the repository comes from repository secrets and is written to the
-# places the local build reads: the signing key (KEYSTORE_B64, KEYSTORE_PROPERTIES), the addresses
-# of the shared list (LIST_PROPERTIES) and the private source file (WIRE_KT_B64, see
-# app/build.gradle.kts). Secrets never show up in the run log.
+# places the local build reads: the signing key (KEYSTORE_B64, KEYSTORE_PROPERTIES) and the addresses
+# of the shared list (LIST_PROPERTIES). Secrets never show up in the run log.
 # The APK is attached to the run as an artifact; publishing a release stays a manual step.
 name: build
 
@@ -36,8 +35,6 @@ jobs:
           printf '%s\n' "$KEYSTORE_PROPERTIES" > keystore.properties
           printf '%s\n' "$LIST_PROPERTIES" > list.properties
       - name: Build
-        env:
-          JC_WIRE_B64: ${{ secrets.WIRE_KT_B64 }}
         run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
