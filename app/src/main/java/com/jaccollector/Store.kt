@@ -45,7 +45,6 @@ object Store {
     val DEFAULT_SOURCES = listOf(
         Source("jr.maxvol.pro", "https://jr.maxvol.pro", lang = "ru"),
         Source("jacred.su", "https://jacred.su", lang = "ru"),
-        Source("jac.black", "https://jac.black", lang = "ru"),
     )
 
     /**
